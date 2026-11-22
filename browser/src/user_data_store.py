@@ -53,6 +53,9 @@ def read_validated_user_data(path=None):
     for key in ("alt_group_names", "status_notes"):
         if key in data and not isinstance(data[key], dict):
             raise UserDataError("user_data.json 的 %s 不是对象，已中止操作" % key)
+    # 大小号文件夹置顶用的顺序表（2026-11-15）：有序字符串数组，整份替换
+    if "alt_group_pins" in data and not isinstance(data["alt_group_pins"], list):
+        raise UserDataError("user_data.json 的 alt_group_pins 不是数组，已中止操作")
     return data
 
 
@@ -164,6 +167,25 @@ def _merge_named_mappings(disk, partial):
             disk["status_notes"] = notes
         else:
             disk.pop("status_notes", None)
+
+    # 大小号文件夹置顶（2026-11-15）：有序数组 = 置顶先后，整份替换。
+    # 不做逐项合并：顺序本身就是数据，合并会拼出一个谁也看不懂的次序。
+    if "alt_group_pins" in partial:
+        pins = partial["alt_group_pins"]
+        if pins is None:
+            disk.pop("alt_group_pins", None)
+        elif not isinstance(pins, list):
+            raise UserDataError("alt_group_pins 补丁不是数组")
+        else:
+            seen, order = set(), []
+            for k in pins:
+                if isinstance(k, str) and k and k not in seen:
+                    seen.add(k)
+                    order.append(k)
+            if order:
+                disk["alt_group_pins"] = order
+            else:
+                disk.pop("alt_group_pins", None)
 
 
 def _atomic_write(target, data):

@@ -5108,6 +5108,8 @@ class Handler(BaseHTTPRequestHandler):
             ud = {}
         ann = ud.get("accounts") or {}
         names = ud.get("alt_group_names") or {}
+        # 置顶顺序（2026-11-15）：前端把置顶的文件夹排在最前，次序就是这个数组
+        pins = [str(k) for k in (ud.get("alt_group_pins") or []) if isinstance(k, str) and k]
 
         parent = {}
 
@@ -5180,6 +5182,7 @@ class Handler(BaseHTTPRequestHandler):
             "total_accounts": sum(g["size"] for g in groups),
             "groups": groups,
             "names": names,
+            "pins": pins,
         })
 
     def _export_secuids(self, data):

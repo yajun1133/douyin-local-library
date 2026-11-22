@@ -823,6 +823,15 @@ img.author-cover { display: block; width: 100%; aspect-ratio: 3/4; object-fit: c
 .folder-ops a:hover { color: var(--primary); }
 .folder-ops .folder-clear { font-size: 10px; opacity: .55; }
 .folder-ops .folder-clear:hover { color: #dc2626; opacity: 1; }
+/* 置顶（2026-11-15）：📌 默认灰，置顶后点亮；置顶的文件夹表头加一条左侧色条 + 小标签 */
+.folder-ops .folder-pin { font-size: 11px; opacity: .35; filter: grayscale(1); }
+.folder-ops .folder-pin:hover { opacity: .9; filter: none; }
+.folder-ops .folder-pin.on { opacity: 1; filter: none; }
+.alt-folder.pinned { box-shadow: inset 3px 0 0 var(--primary); }
+.folder-pin-tag {
+    font-size: 10px; font-weight: 700; color: var(--primary);
+    background: rgba(245, 45, 85, .09); border-radius: 999px; padding: 1px 6px; flex-shrink: 0;
+}
 .folder-caret { font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
 .alt-folder-body { display: flex; flex-direction: column; }
 .alt-member {

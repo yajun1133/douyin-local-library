@@ -122,6 +122,7 @@ const state = {
     suppressViewTransition: false, // 详情页只是中间一步时，避免先播一次返回动画再播目标页动画
     altGroups: [],        // /api/alt_groups 的结果（一「组」一个文件夹）
     altGroupNames: {},    // 自定义文件夹名：{ 组key: 名字 }
+    altGroupPins: null,   // 置顶顺序（有序数组，2026-11-15）；null = 还没从服务端读过
     altOpen: {},          // 文件夹展开状态：{ 组key: false } 表示收起
     // 脏账号跟踪：本会话真正改过的 uid 才会随 /api/save 上送。
     // 背景（2026-10-27）：两个标签页同开时，旧标签页的全量保存会把已解除的
@@ -3339,6 +3340,10 @@ async function saveUserDataOnce() {
         if (metaDirty && state.userData && state.userData.alt_group_names) {
             body.alt_group_names = state.userData.alt_group_names;
         }
+        if (metaDirty) {
+            // 大小号文件夹置顶顺序（2026-11-15）：有序数组，整份替换
+            body.alt_group_pins = altPins();
+        }
         if (noteKeys.length) {
             body.status_notes = {};
             noteKeys.forEach((s) => {
@@ -5826,6 +5831,8 @@ async function loadAltGroups() {
         const d = await fetch('/api/alt_groups').then((r) => r.json());
         state.altGroups = d.groups || [];
         state.altGroupNames = d.names || ((state.userData && state.userData.alt_group_names) || {});
+        // 置顶顺序也从服务端读（2026-11-15）：别的标签页改过也能跟着变
+        state.altGroupPins = Array.isArray(d.pins) ? d.pins.slice() : altPins();
         const sub = document.getElementById('altViewSub');
         if (sub) sub.textContent = `${d.total_groups || 0} 组 · ${d.total_accounts || 0} 个账号`;
         const el = document.getElementById('altEntryCount');
@@ -5834,6 +5841,61 @@ async function loadAltGroups() {
     } catch (e) {
         if (box) box.innerHTML = '<div class="loading">读取分组失败：' + escapeHtml(e.message) + '</div>';
     }
+}
+
+// ===== 大小号文件夹置顶（2026-11-15）=====
+// 存 user_data.json 的 alt_group_pins（有序数组，越靠前越上面）。
+// 只影响「大小号」这个视图里的排布，不动账号本身的任何数据。
+function altPins() {
+    const fromState = state.altGroupPins;
+    if (Array.isArray(fromState)) return fromState.slice();
+    const raw = state.userData && state.userData.alt_group_pins;
+    return Array.isArray(raw) ? raw.slice() : [];
+}
+
+function altIsPinned(key) {
+    return altPins().indexOf(key) >= 0;
+}
+
+// 分组排布：置顶的按置顶顺序在前，其余保持服务端原顺序（组大小）
+function altSortedGroups() {
+    const groups = state.altGroups || [];
+    const pins = altPins();
+    if (!pins.length) return groups.slice();
+    const pos = {};
+    pins.forEach((k, i) => { if (!(k in pos)) pos[k] = i; });
+    const pinned = [], rest = [];
+    groups.forEach((g, i) => {
+        if (g.key in pos) pinned.push({ g: g, i: i });
+        else rest.push({ g: g, i: i });
+    });
+    pinned.sort((a, b) => (pos[a.g.key] - pos[b.g.key]) || (a.i - b.i));
+    return pinned.map((x) => x.g).concat(rest.map((x) => x.g));
+}
+
+async function toggleAltPin(key) {
+    if (!key) return;
+    const pins = altPins();
+    const at = pins.indexOf(key);
+    if (at >= 0) pins.splice(at, 1);
+    else pins.unshift(key);            // 新置顶的排最前，符合「刚置顶的想看」
+    state.altGroupPins = pins;
+    state.userData = state.userData || {};
+    state.userData.alt_group_pins = pins.slice();
+    state.dirtyMeta = true;            // 走 saveUserData 的元数据补丁（和改文件夹名同一条路）
+    renderAltGroups();
+    const okSave = await saveUserData();
+    if (!okSave) {
+        // 存盘失败：内存回滚，否则界面显示「置顶了」而磁盘没有
+        if (at >= 0) pins.splice(at, 0, key);
+        else pins.shift();
+        state.altGroupPins = pins;
+        state.userData.alt_group_pins = pins.slice();
+        renderAltGroups();
+        showToast('置顶保存失败，已恢复');
+        return;
+    }
+    showToast(at >= 0 ? '已取消置顶' : '已置顶到最上面');
 }
 
 function renderAltGroups() {
@@ -5848,7 +5910,9 @@ function renderAltGroups() {
         </div>`;
         return;
     }
-    box.innerHTML = groups.map((g, i) => altFolderHtml(g, i)).join('');
+    // 置顶的排最前（2026-11-15）；其余保持服务端给的顺序（组大小）
+    const list = altSortedGroups();
+    box.innerHTML = list.map((g, i) => altFolderHtml(g, i)).join('');
     // 头像/封面懒加载（复用缩略图观察器）
     observeThumbs(box);
 }
@@ -5856,6 +5920,7 @@ function renderAltGroups() {
 function altFolderHtml(g, i) {
     const key = g.key;
     const open = state.altOpen[key] !== false;          // 默认展开
+    const pinned = altIsPinned(key);
     const name = (state.altGroupNames[key] || g.name || '未命名组').trim();
     const members = (g.members || []).map((m) => {
         const cover = coverUrlFrom(m.cover);
@@ -5878,14 +5943,17 @@ function altFolderHtml(g, i) {
         </div>`;
     }).join('');
 
-    return `<div class="alt-folder${open ? ' open' : ''}" data-idx="${i}">
-        <div class="alt-folder-head" onclick="toggleAltFolder(${i})">
+    return `<div class="alt-folder${open ? ' open' : ''}${pinned ? ' pinned' : ''}" data-idx="${i}" data-key="${escapeHtml(key)}">
+        <div class="alt-folder-head" onclick="toggleAltFolder('${onClickArg(key)}')">
             <span class="folder-icon">${open ? '📂' : '📁'}</span>
             <span class="folder-name" title="${escapeHtml(key)}">${escapeHtml(name)}</span>
+            ${pinned ? '<span class="folder-pin-tag" title="已置顶：永远排在其它文件夹前面">置顶</span>' : ''}
             <span class="folder-count">${g.size} 个账号</span>
             <span class="folder-ops">
-                <a title="给这个文件夹改名" onclick="event.stopPropagation();renameAltFolder(${i})">✎</a>
-                <a class="folder-clear" title="解除这一组的全部关联" onclick="event.stopPropagation();clearAltFolder(${i})">解散</a>
+                <a class="folder-pin${pinned ? ' on' : ''}" title="${pinned ? '取消置顶' : '置顶到这个视图最上面'}"
+                   onclick="event.stopPropagation();toggleAltPin('${onClickArg(key)}')">📌</a>
+                <a title="给这个文件夹改名" onclick="event.stopPropagation();renameAltFolder('${onClickArg(key)}')">✎</a>
+                <a class="folder-clear" title="解除这一组的全部关联" onclick="event.stopPropagation();clearAltFolder('${onClickArg(key)}')">解散</a>
             </span>
             <span class="folder-caret">${open ? '▴' : '▾'}</span>
         </div>
@@ -5893,16 +5961,20 @@ function altFolderHtml(g, i) {
     </div>`;
 }
 
-function toggleAltFolder(i) {
-    const g = (state.altGroups || [])[i];
+function altGroupByKey(key) {
+    return (state.altGroups || []).filter((g) => g.key === key)[0] || null;
+}
+
+function toggleAltFolder(key) {
+    const g = altGroupByKey(key);
     if (!g) return;
     const cur = state.altOpen[g.key] !== false;
     state.altOpen[g.key] = !cur;
     renderAltGroups();
 }
 
-async function renameAltFolder(i) {
-    const g = (state.altGroups || [])[i];
+async function renameAltFolder(key) {
+    const g = altGroupByKey(key);
     if (!g) return;
     const cur = state.altGroupNames[g.key] || g.name || '';
     const val = prompt('给这个文件夹起个名字：', cur);
@@ -5931,8 +6003,8 @@ async function renameAltFolder(i) {
 }
 
 // 从文件夹里直接解散整组：把每人写成单人组
-async function clearAltFolder(i) {
-    const g = (state.altGroups || [])[i];
+async function clearAltFolder(key) {
+    const g = altGroupByKey(key);
     if (!g) return;
     const ok = confirm(`确定解除「${state.altGroupNames[g.key] || g.name}」这 ${g.size} 个账号之间的全部关联吗？\n\n组内是全关联，解散后它们互相都看不到对方（账号本身不会被删除）。`);
     if (!ok) return;

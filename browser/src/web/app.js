@@ -527,11 +527,14 @@ function toggleAuthorLayout() {
 
 // 一个作者 = 一条表头 + 下面一行作品卡片（跟「新下载」栏目同一个长相）
 function authorRowHtml(a) {
+    // 标注是否显示，跟卡片同一套开关（设置 → 界面显示项 → 全部作者页）
     const chips = [
-        levelTagHtml(a.level),
-        freqTagHtml(a.update_freq, a.status),
-        statusTagHtml(a.status),
-        ...sortTags(a.tags || []).map(t => `<span class="mini-tag">${escapeHtml(t)}</span>`),
+        uiOn('authors', 'level') ? levelTagHtml(a.level) : '',
+        uiOn('authors', 'freq') ? freqTagHtml(a.update_freq, a.status) : '',
+        uiOn('authors', 'status') ? statusTagHtml(a.status) : '',
+        ...(uiOn('authors', 'tags')
+            ? sortTags(a.tags || []).map(t => `<span class="mini-tag">${escapeHtml(t)}</span>`)
+            : []),
     ].join('');
     const recent = a.recent || [];
     const n = recent.length;
@@ -557,16 +560,17 @@ function authorRowHtml(a) {
     // 最后下载 / 多久没下载（用户 11-03 标注：表头要有这两个信息）
     const dlTs = Number(a.last_download) || 0;
     const dlDays = dlTs ? Math.floor((Date.now() / 1000 - dlTs) / 86400) : -1;
-    const dlHtml = dlTs
-        ? `<span class="ar-dl${dlDays > 30 ? ' old' : ''}"
+    const dlHtml = !uiOn('authors', 'lastdl') ? ''
+        : (dlTs
+            ? `<span class="ar-dl${dlDays > 30 ? ' old' : ''}"
                  title="最后一次下载：${tsText(dlTs, true)}（本地最新文件的写入时间）">⬇ ${daysAgoText(dlTs)}</span>`
-        : '<span class="ar-dl none" title="下载记录里还没有这个作者的记录">⬇ 没下载过</span>';
+            : '<span class="ar-dl none" title="下载记录里还没有这个作者的记录">⬇ 没下载过</span>');
 
     return `
     <div class="author-row" data-uid="${escapeHtml(a.uid)}">
         <div class="ar-head" onclick="openAuthor('${onClickArg(a.uid)}')" title="点击进入作者详情页">
             <span class="ar-dot"></span>
-            <span class="ar-name">${a.starred ? '⭐' : ''}${a.watch ? '<span class="watch-chip' + (a.watch_enabled === false ? ' off' : '') + '" title="' + (a.watch_enabled === false ? '在追更名单里，但已停用（不自动查新作品）' : '在追更名单里') + '">' + (a.watch_enabled === false ? '追更·停' : '追更') + '</span>' : ''}${nameHtml(a)}</span>
+            <span class="ar-name">${a.starred ? '⭐' : ''}${(a.watch && uiOn('authors', 'watch')) ? '<span class="watch-chip' + (a.watch_enabled === false ? ' off' : '') + '" title="' + (a.watch_enabled === false ? '在追更名单里，但已停用（不自动查新作品）' : '在追更名单里') + '">' + (a.watch_enabled === false ? '追更·停' : '追更') + '</span>' : ''}${nameHtml(a)}</span>
             <span class="ar-chips">${chips}</span>
             <span class="ar-side">${dlHtml}<span class="ar-cnt">${a.work_count} 个作品</span></span>
         </div>
@@ -889,17 +893,19 @@ function levelTagHtml(level) {
 
 function authorCardHtml(a) {
     // 标签全量显示（后端 2026-11-02 起不再只给 3 个）
-    const tags = sortTags(a.tags || []).map(t => `<span class="mini-tag">${escapeHtml(t)}</span>`).join('');
-    const statusBadge = statusTagHtml(a.status);
+    // 2026-11-15：这些标注是否显示由「设置 → 界面显示项」决定（uiOn）
+    const tags = uiOn('authors', 'tags')
+        ? sortTags(a.tags || []).map(t => `<span class="mini-tag">${escapeHtml(t)}</span>`).join('') : '';
+    const statusBadge = uiOn('authors', 'status') ? statusTagHtml(a.status) : '';
     // 等级 / 更新频率：以前只有详情页和收藏列表有，主页卡片看不到，
     // 扫一遍列表判断不出这个号多久更一次，2026-11-02 加到卡片上
-    const levelBadge = levelTagHtml(a.level);
-    const freqBadge = freqTagHtml(a.update_freq, a.status);
+    const levelBadge = uiOn('authors', 'level') ? levelTagHtml(a.level) : '';
+    const freqBadge = uiOn('authors', 'freq') ? freqTagHtml(a.update_freq, a.status) : '';
     const star = a.starred ? '⭐' : '';
     // 「多久没下载过」：30 天以上标提醒色，扫一眼就知道哪些该重新抓了
     const dlTs = Number(a.last_download) || 0;
     const dlDays = dlTs ? Math.floor((Date.now() / 1000 - dlTs) / 86400) : -1;
-    const dlHtml = dlTs
+    const dlHtml = (dlTs && uiOn('authors', 'lastdl'))
         ? `<span class="dl-ago${dlDays > 30 ? ' old' : ''}" title="最后一次下载：${tsText(dlTs, true)}（文件写入时间）"> · ⬇ ${daysAgoText(dlTs)}</span>`
         : '';
     const cover = coverUrlFrom(a.cover);
@@ -911,7 +917,7 @@ function authorCardHtml(a) {
     // 2026-11-13：在名单里但**已停用**的要单独标出来 —— 停用只是不查新作品，
     // 人还在追更名单里（「追更中」这个筛选照样能筛到他），不标会让人以为还在天天查。
     const watchOff = a.watch && a.watch_enabled === false;
-    const watchBadge = a.watch
+    const watchBadge = (a.watch && uiOn('authors', 'watch'))
         ? `<span class="watch-badge${watchOff ? ' off' : ''}" title="${watchOff
             ? '在追更名单里，但已停用：不会自动查新作品（在追更面板里可以手动探测，或直接启用）'
             : '在追更名单里：这位作者发新作品会自动下载'}">${watchOff ? '追更·已停用' : '追更'}</span>`
@@ -923,7 +929,7 @@ function authorCardHtml(a) {
         <div class="author-info">
             <div class="author-name">${star}${nameHtml(a)}</div>
             <div class="author-meta"${a.latest ? ` title="已下载作品：${a.work_count || 0} 个，最新一条发布于 ${escapeHtml(String(a.latest).slice(0, 10))}"` : ''}>${a.work_count} 作品${a.latest ? ` · 最新 ${escapeHtml(String(a.latest).slice(0, 10))}` : ''}${dlHtml}</div>
-            <div class="author-tags">${statusBadge}${levelBadge}${freqBadge}${tags}</div>
+            ${(statusBadge || levelBadge || freqBadge || tags) ? `<div class="author-tags">${statusBadge}${levelBadge}${freqBadge}${tags}</div>` : ''}
         </div>
     </div>`;
 }
@@ -7545,8 +7551,13 @@ function renderPreviewList() {
     if (sub) sub.textContent = `已选 ${items.length} 个`;
     box.classList.remove('hidden');
     const dropped = exportDropped.length;
+    // 「界面显示项 → 导出作者信息」：不显示的字段在 CSS 里藏掉；有字段被藏时改成 flex 排，
+    // 免得栅格留出几个空列（2026-11-15）
+    const epHide = ['tag', 'level', 'status', 'latest'].filter((f) => !uiOn('export', f));
+    const epCls = ['export-preview-list'].concat(epHide.map((f) => 'ep-hide-' + f))
+        .concat(epHide.length ? ['ep-custom'] : []).join(' ');
     box.innerHTML = `
-        <div class="export-preview-list">
+        <div class="${epCls}">
             <div class="export-preview-headrow">
                 <span class="ep-h ep-h-name" title="共 ${items.length} 个作者，列表里显示了前 ${limit} 个${dropped ? `；本次不导出 ${dropped} 个` : ''}">共 ${items.length} 个作者 · 显示 ${limit}${dropped ? ` · 不导出 ${dropped}` : ''}</span>
                 <span class="ep-h ep-h-tag">标签</span>
@@ -7813,8 +7824,89 @@ function doukValueOf(id) {
     return isNaN(n) ? raw : n;
 }
 
+// ===== 界面显示项（2026-11-15 用户要求）=====
+// 「在设置里面加一个在各界面显示的东西」：全部作者页现在把账号状态 / 等级 / 更新频率 /
+// 标签 / 是否追更 / 最后下载时间全摆出来，追更、导出作者信息、新下载也各有各的展示项。
+// 这些都改成可勾选 —— 不勾的就不渲染（不是 display:none：少一堆空元素，布局也不会留坑）。
+// 存 localStorage：纯前端偏好，跟账号数据无关，清了浏览器也只丢这一份设置。
+const UI_FIELD_DEFS = [
+    ['authors', '全部作者页（卡片 / 每作者一行）', [
+        ['status', '账号状态'], ['level', '等级'], ['freq', '更新频率'],
+        ['tags', '标签'], ['watch', '是否追更'], ['lastdl', '最后下载时间'],
+    ]],
+    ['watch', '追更页（横栏 / 卡片）', [
+        ['state', '状态（档位 / 停用 / 全量中）'], ['works', '作品数'],
+        ['dl', '追更下载'], ['when', '检查时间'],
+        ['chips', '作者标注（状态 / 等级 / 频率 / 标签）'],
+    ]],
+    ['export', '导出作者信息（预览名单）', [
+        ['tag', '标签'], ['level', '等级'], ['status', '账号状态'], ['latest', '本地保存最新'],
+    ]],
+    ['newdl', '新下载页', [
+        ['level', '等级'], ['freq', '更新频率'], ['status', '账号状态'], ['tags', '标签'],
+        ['post', '作品发布时间'], ['cnt', '每组作品数'],
+    ]],
+];
+
+// 内存里的当前选择：默认全显示，localStorage 里存过就按存的那份（缺的键补 true）
+const uiFields = (function () {
+    const out = {};
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem('uiFields') || 'null'); } catch (e) { saved = null; }
+    UI_FIELD_DEFS.forEach(function (def) {
+        const view = def[0];
+        const bag = {};
+        const src = (saved && saved[view]) || {};
+        def[2].forEach(function (f) { bag[f[0]] = src[f[0]] === false ? false : true; });
+        out[view] = bag;
+    });
+    return out;
+})();
+
+function uiOn(view, field) {
+    const bag = uiFields[view];
+    return !bag || bag[field] !== false;
+}
+
+function uiSaveFields() {
+    try { localStorage.setItem('uiFields', JSON.stringify(uiFields)); } catch (e) { /* 隐私模式忽略 */ }
+}
+
+// 设置页里那一块：按视图分组的勾选框，改一下立刻存（不用点底部「保存」，和别的设置项无关）
+function uiFieldsSectionHtml() {
+    return `<div class="settings-section">
+        <div class="settings-title">界面显示项</div>
+        <div class="settings-desc">下面这些是各界面「额外标注」的开关。不勾 = 那个界面干脆不显示这一项
+            （账号数据本身不受影响，只是看起来更干净）。改完立刻生效，回列表就能看到。</div>
+        <div class="ui-fields">${UI_FIELD_DEFS.map(function (def) {
+            const view = def[0];
+            return `<div class="ui-field-group">
+                <div class="ui-field-head">${escapeHtml(def[1])}</div>
+                <div class="settings-status-list">${def[2].map(function (f) {
+                    return `<label class="opt-chip"><input type="checkbox" data-uiview="${view}" data-uifield="${f[0]}"
+                        ${uiOn(view, f[0]) ? 'checked' : ''} onchange="uiToggleField(this)"><span>${escapeHtml(f[1])}</span></label>`;
+                }).join('')}</div>
+            </div>`;
+        }).join('')}</div>
+    </div>`;
+}
+
+function uiToggleField(el) {
+    const view = el.getAttribute('data-uiview');
+    const field = el.getAttribute('data-uifield');
+    if (!uiFields[view]) return;
+    uiFields[view][field] = !!el.checked;
+    uiSaveFields();
+    // 当前界面如果是作者列表，立刻按新设置重画（其它界面切过去时自然就是新的）
+    if (state.view === 'authors' && view === 'authors') {
+        try { renderAuthorGrid(); } catch (e) { /* 重画失败不影响设置已保存 */ }
+    }
+    showToast(el.checked ? '已显示' : '已隐藏');
+}
+
 // 没改 → 保存按钮灰且不可点、不显示取消；改了 → 保存变红、旁边出现取消
 function updateDoukDirty() {
+
     const save = document.getElementById('doukSaveBtn');
     const cancel = document.getElementById('doukCancelBtn');
     if (!save) return;
@@ -7941,6 +8033,7 @@ async function openSettingsView() {
                     </select>
                 </div>
             </div>
+            ${uiFieldsSectionHtml()}
             <div class="settings-section">
                 <div class="settings-title">文件地址</div>
                 <div class="settings-desc">下面是当前生效的地址，点右边的「修改」可更改（改完点底部「保存」生效；不想改就点「取消」还原）。</div>
@@ -8435,14 +8528,19 @@ function ndGroupBox(n, lay) {
 //   · 标签放不下 → 优先留「等级/频率/状态/分类标签」，其余收成「＋N」
 //     （截断逻辑在 ndTrimChips，渲染完量一次宽度再决定藏几个）
 function ndAuthorHead(g, gi) {
+    // 徽章可关（设置 → 界面显示项 → 新下载页）：等级 / 更新频率 / 账号状态 / 标签各自独立
     const chips = [];
-    const lv = levelTagHtml(g.level);
+    const lv = uiOn('newdl', 'level') ? levelTagHtml(g.level) : '';
     if (lv) chips.push(lv);
-    if (g.freq) chips.push(`<span class="mini-tag freq-tag">${escapeHtml(g.freq)}</span>`);
-    const st = statusTagHtml(g.status);
+    if (g.freq && uiOn('newdl', 'freq')) {
+        chips.push(`<span class="mini-tag freq-tag">${escapeHtml(g.freq)}</span>`);
+    }
+    const st = uiOn('newdl', 'status') ? statusTagHtml(g.status) : '';
     if (st) chips.push(st);
     // 分类标签放最后：真放不下时先砍它们，等级/频率/状态优先显示
-    sortTags(g.tags || []).forEach((t) => chips.push(`<span class="mini-tag">${escapeHtml(t)}</span>`));
+    if (uiOn('newdl', 'tags')) {
+        sortTags(g.tags || []).forEach((t) => chips.push(`<span class="mini-tag">${escapeHtml(t)}</span>`));
+    }
     // 追更中的作者：名字换底色（2026-11-10 用户要求）。
     // 以前这里有个 6px 的小红点，用户说「每个作者旁边都有一个红点，很干扰，把它去掉」——
     // 那个点是给「有内容」做的装饰，没有信息量；真正要看的是「这位在不在追更名单里」。
@@ -8453,7 +8551,7 @@ function ndAuthorHead(g, gi) {
     return `<div class="nd-head" onclick="ndOpenAuthor(${gi})" title="点击进入这位作者的详情页">
         <span class="${nameCls}" title="${nameTip}">${escapeHtml(g.nickname || g.uid)}</span>
         <span class="nd-chips">${chips.join('')}</span>
-        <span class="nd-cnt">${g.items.length} 个</span>
+        ${uiOn('newdl', 'cnt') ? `<span class="nd-cnt">${g.items.length} 个</span>` : ''}
     </div>`;
 }
 
@@ -8533,7 +8631,7 @@ function ndCard(it, nick, gi, ii) {
                 ? (n > 1 ? `<span class="nd-multi">${n}</span>` : '')
                 : `<span class="nd-multi">${n}</span>`}
         </div>
-        <div class="nd-time"><i class="nd-time-k">发布</i>${escapeHtml(it.date || '日期未知')}</div>
+        ${uiOn('newdl', 'post') ? `<div class="nd-time"><i class="nd-time-k">发布</i>${escapeHtml(it.date || '日期未知')}</div>` : ''}
     </div>`;
 }
 

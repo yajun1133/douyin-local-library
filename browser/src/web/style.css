@@ -4223,7 +4223,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261110c176';
+    content: 'v20261110c177';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -4715,6 +4715,32 @@ button.btn-primary:disabled:hover, button.btn-primary[disabled]:hover {
     /* 表头第一列跨越"名字"整列 */
     .export-preview-headrow .ep-h:first-child { grid-column: 1; }
 }
+
+/* ===== 「界面显示项」：导出预览里被关掉的列（2026-11-15）=====
+   默认四列栅格是「等级 | 标签 | 状态 | 最新」，关掉某一项后如果还留着栅格，
+   就会空出固定宽度的一列。所以只要有字段被关，容器加 .ep-custom 改成 flex 排。 */
+.export-preview-list.ep-hide-tag .ep-f-tag,
+.export-preview-list.ep-hide-tag .ep-h-tag,
+.export-preview-list.ep-hide-level .ep-f-level,
+.export-preview-list.ep-hide-level .ep-h-level,
+.export-preview-list.ep-hide-status .ep-f-status,
+.export-preview-list.ep-hide-status .ep-h-status,
+.export-preview-list.ep-hide-latest .ep-f-latest,
+.export-preview-list.ep-hide-latest .ep-h-latest { display: none !important; }
+.export-preview-list.ep-custom .export-preview-row { grid-template-columns: minmax(120px, 1fr) auto; }
+.export-preview-list.ep-custom .ep-meta {
+    display: flex; gap: 10px; align-items: center; justify-self: end;
+}
+.export-preview-list.ep-custom .export-preview-headrow {
+    display: flex; gap: 10px; align-items: baseline;
+}
+.export-preview-list.ep-custom .ep-h-name { flex: 1 1 auto; }
+
+/* 设置页「界面显示项」那一块 */
+.ui-fields { display: flex; flex-direction: column; gap: 12px; }
+.ui-field-head { font-size: 12.5px; font-weight: 700; color: #4b5563; margin-bottom: 6px; }
+.ui-field-group .settings-status-list { gap: 6px; }
+.ui-field-group .opt-chip span { white-space: nowrap; }
 
 /* ===== 「多久没下载过」：卡片 meta 里的 ⬇ N 天前 + 详情页「最后下载」 ===== */
 .dl-ago { color: #94a3b8; font-weight: 400; }

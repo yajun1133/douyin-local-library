@@ -1,0 +1,207 @@
+/* 前端模板的离线冒烟测试：把 app.js 丢进 vm 里跑（DOM 全打桩），
+   直接调生成 HTML 的函数看输出。目的是抓「显示项开关没接上」「拼接出 undefined」
+   这类只有打开页面才看得见的问题 —— 这台机器上浏览器截图通道不可用。
+
+   跑法：node tools/selftest_ui.js
+*/
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const SRC = fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'app.js'), 'utf8');
+
+function el() {
+    const e = {
+        style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+        children: [], value: '', textContent: '', innerHTML: '', checked: false,
+        addEventListener() {}, removeEventListener() {}, appendChild() {}, remove() {},
+        querySelector() { return null; }, querySelectorAll() { return []; },
+        setAttribute() {}, getAttribute() { return null; }, focus() {}, click() {},
+        getBoundingClientRect() { return { width: 0, height: 0, top: 0, left: 0 }; },
+        closest() { return null; }, matches() { return false; },
+    };
+    return e;
+}
+
+const store = {};
+const sandbox = {
+    console,
+    Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Error, isNaN, isFinite,
+    parseInt, parseFloat, encodeURIComponent, decodeURIComponent, Promise, Set, Map,
+    setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+    requestAnimationFrame: () => 0,
+    localStorage: {
+        getItem: (k) => (k in store ? store[k] : null),
+        setItem: (k, v) => { store[k] = String(v); },
+        removeItem: (k) => { delete store[k]; },
+    },
+    location: { href: '', hash: '', reload() {} },
+    navigator: { userAgent: 'node' },
+    fetch: () => new Promise(() => {}),
+    document: {
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => el(),
+        createDocumentFragment: () => el(),
+        addEventListener() {},
+        body: el(),
+        documentElement: el(),
+        activeElement: null,
+    },
+};
+sandbox.window = sandbox;
+sandbox.window.addEventListener = () => {};
+sandbox.window.matchMedia = () => ({ matches: false, addEventListener() {} });
+sandbox.globalThis = sandbox;
+
+const FAIL = [];
+function chk(name, cond, extra) {
+    console.log((cond ? '  OK   ' : '  FAIL ') + name + (cond ? '' : '  <- ' + String(extra)));
+    if (!cond) FAIL.push(name);
+}
+
+vm.createContext(sandbox);
+try {
+    // 顶层 const / let 不会挂到 vm 的全局对象上，追加一行把它们交出来给测试用
+    const EXPORTS = '\n;globalThis.__t = { uiFields, state, previewRowHtml, ndAuthorHead, ndCard,'
+        + ' altSortedGroups, authorCardHtml, authorRowHtml, wvRenderTable, uiFieldsSectionHtml,'
+        + ' uiToggleField, uiSaveFields };';
+    vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
+} catch (e) {
+    console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
+    process.exit(1);
+}
+
+const T = sandbox.__t;
+const A = { uid: 'u1', nickname: '测试作者', work_count: 12, latest: '2026-11-14 12:00',
+    status: '正常', level: '夯', update_freq: '周', tags: ['纹身', '舞蹈'],
+    last_download: Math.floor(Date.now() / 1000) - 3 * 86400, watch: true, starred: true };
+
+console.log('\n[1] 全部作者卡片：默认全显示');
+let h = T.authorCardHtml(A);
+chk('带账号状态徽章', /class="mini-tag st-/.test(h), h.slice(0, 200));
+chk('带等级徽章', /lv-hang/.test(h), '');
+chk('带更新频率', /freq-tag/.test(h), '');
+chk('带标签', h.indexOf('纹身') >= 0, '');
+chk('带追更角标', /watch-badge/.test(h), '');
+chk('带最后下载', /dl-ago/.test(h), '');
+chk('没有 undefined', h.indexOf('undefined') < 0, h.match(/.{20}undefined.{20}/));
+
+console.log('\n[2] 全部作者卡片：关掉 状态 / 标签 / 追更 / 最后下载');
+T.uiFields.authors.status = false;
+T.uiFields.authors.tags = false;
+T.uiFields.authors.watch = false;
+T.uiFields.authors.lastdl = false;
+h = T.authorCardHtml(A);
+chk('状态徽章没了', !/class="mini-tag st-/.test(h), '');
+chk('标签没了', h.indexOf('纹身') < 0, '');
+chk('追更角标没了', !/watch-badge/.test(h), '');
+chk('最后下载没了', !/dl-ago/.test(h), '');
+chk('等级 / 频率还在（只关了四项）', /lv-hang/.test(h) && /freq-tag/.test(h), '');
+chk('作品数仍在', h.indexOf('12 作品') >= 0, '');
+
+console.log('\n[3] 每作者一行：同一套开关');
+T.uiFields.authors.level = false;
+let r = T.authorRowHtml(Object.assign({}, A, { recent: [], recent_more: 0 }));
+chk('等级关了就不出现', !/lv-hang/.test(r), '');
+chk('频率还在', /freq-tag/.test(r), '');
+chk('最后下载关了 → 不显示 ⬇', r.indexOf('⬇') < 0, '');
+chk('没有 undefined', r.indexOf('undefined') < 0, r.match(/.{20}undefined.{20}/));
+
+// 复原，后面的用例按默认来
+Object.keys(T.uiFields.authors).forEach((k) => { T.uiFields.authors[k] = true; });
+
+console.log('\n[4] 追更卡片：作者封面 + 徽章 + 状态');
+const W = { uid: 'u2', nickname: '追更作者', enabled: true, works: 88, downloads: 5,
+    last_post: Math.floor(Date.now() / 1000) - 3600, next_check: Date.now() / 1000 + 600,
+    tier: 'hot', last_scan: '2026-11-15 12:00:00', in_lib: true, fails: 0, bulk: false,
+    cover: { workFile: 'UIDx_某作者_发布作品/2026-10-01-某作者-标题.mp4' },
+    level: '顶级', freq: 'day', status: '正常', tags: ['可爱'], starred: true };
+// wvRenderTable 需要整套 DOM，这里只测它用到的那几个渲染片段：先造一个最小 DOM
+const cells = {};
+sandbox.document.getElementById = (id) => (cells[id] = cells[id] || el());
+sandbox.document.querySelector = (sel) => (sel.indexOf('table') >= 0 ? null : el());
+T.wvRenderTable([W]);
+const cardHtml = (cells['wvCards'] || {}).innerHTML || '';
+chk('卡片复用了主页作者卡结构', /author-card/.test(cardHtml), cardHtml.slice(0, 160));
+chk('卡片带封面图', /author-cover/.test(cardHtml) && /UIDx_/.test(cardHtml), '');
+chk('卡片带追更角标', /watch-badge/.test(cardHtml), '');
+chk('卡片带作品数 / 追更数', cardHtml.indexOf('88 作品') >= 0 && cardHtml.indexOf('追更 5') >= 0, '');
+chk('卡片带档位', /wv-tag/.test(cardHtml), '');
+
+console.log('\n[5] 追更卡片：关掉作品数 / 作者标注 / 检查时间');
+T.uiFields.watch.works = false;
+T.uiFields.watch.chips = false;
+T.uiFields.watch.when = false;
+T.wvRenderTable([W]);
+const card2 = (cells['wvCards'] || {}).innerHTML || '';
+chk('作品数没了', card2.indexOf('88 作品') < 0, '');
+chk('作者标注没了', card2.indexOf('可爱') < 0, '');
+chk('「下次 …」没了', card2.indexOf('下次') < 0, '');
+chk('封面 / 名字还在', /author-cover/.test(card2) && card2.indexOf('追更作者') >= 0, '');
+Object.keys(T.uiFields.watch).forEach((k) => { T.uiFields.watch[k] = true; });
+
+console.log('\n[6] 新下载页：徽章 / 发布时间 / 每组数量');
+const G = { uid: 'u3', nickname: 'ND作者', watch: true, watch_enabled: true,
+    level: '一般', freq: '3天', status: '停更/偶更', tags: ['美食'],
+    items: [{ rel: 'a', rels: ['a'], date: '2026-11-14', desc: 'd', is_video: true, files: 1, size: 1, mtime: 1 }] };
+let nd = T.ndAuthorHead(G, 0);
+chk('表头有等级/频率/状态/标签', /mini-tag/.test(nd) && nd.indexOf('美食') >= 0, '');
+chk('表头有每组数量', /nd-cnt/.test(nd), '');
+let cardN = T.ndCard(G.items[0], 'ND作者', 0, 0);
+chk('卡片有发布时间', /nd-time/.test(cardN), '');
+T.uiFields.newdl.tags = false;
+T.uiFields.newdl.cnt = false;
+T.uiFields.newdl.post = false;
+nd = T.ndAuthorHead(G, 0);
+cardN = T.ndCard(G.items[0], 'ND作者', 0, 0);
+chk('标签关了', nd.indexOf('美食') < 0, '');
+chk('每组数量关了', !/nd-cnt/.test(nd), '');
+chk('发布时间关了', !/nd-time/.test(cardN), '');
+chk('等级还在', /mini-tag/.test(nd), '');
+Object.keys(T.uiFields.newdl).forEach((k) => { T.uiFields.newdl[k] = true; });
+
+console.log('\n[7] 导出预览行：四个字段都在（隐藏交给 CSS）');
+const rowHtml = T.previewRowHtml({ uid: 'u4', nickname: '预览作者', alias: '', level: '夯',
+    tags: ['标签A'], status: '正常', latest: '2026-11-10' });
+chk('四个字段齐全', /ep-f-tag/.test(rowHtml) && /ep-f-level/.test(rowHtml)
+    && /ep-f-status/.test(rowHtml) && /ep-f-latest/.test(rowHtml), '');
+
+console.log('\n[8] 大小号置顶排序');
+T.state.altGroups = [{ key: 'a', size: 3 }, { key: 'b', size: 2 }, { key: 'c', size: 1 },
+    { key: 'd', size: 9 }];
+T.state.altGroupPins = ['c', 'b'];
+let order = T.altSortedGroups().map((g) => g.key).join('');
+chk('置顶的按置顶顺序在前，其余保持原序', order === 'cbad', order);
+T.state.altGroupPins = [];
+order = T.altSortedGroups().map((g) => g.key).join('');
+chk('没置顶就原样', order === 'abcd', order);
+T.state.altGroupPins = ['nope', 'a'];
+order = T.altSortedGroups().map((g) => g.key).join('');
+chk('置顶里失效的 key 不影响结果', order === 'abcd', order);
+
+console.log('\n[9] 设置里的「界面显示项」：分组、勾选状态、切换生效');
+const sec = T.uiFieldsSectionHtml();
+chk('四个界面各一组', (sec.match(/ui-field-group/g) || []).length === 4,
+    (sec.match(/ui-field-group/g) || []).length);
+chk('默认都是勾上的', (sec.match(/checked/g) || []).length ===
+    (sec.match(/type="checkbox"/g) || []).length, '');
+chk('每个勾选框都带视图/字段标记', (sec.match(/data-uiview=/g) || []).length ===
+    (sec.match(/type="checkbox"/g) || []).length, '');
+const fakeEl = { checked: false, getAttribute: (k) => (k === 'data-uiview' ? 'newdl' : 'post') };
+T.uiToggleField(fakeEl);
+chk('取消勾选 → 内存里变成 false', T.uiFields.newdl.post === false, T.uiFields.newdl.post);
+chk('同时写进了 localStorage', JSON.parse(store['uiFields'] || '{}').newdl.post === false,
+    store['uiFields']);
+fakeEl.checked = true;
+T.uiToggleField(fakeEl);
+chk('再勾上 → 恢复 true', T.uiFields.newdl.post === true, T.uiFields.newdl.post);
+
+console.log('\n========================');
+if (FAIL.length) {
+    console.log('失败 %d 项：', FAIL.length);
+    FAIL.forEach((f) => console.log('  - ' + f));
+    process.exit(1);
+}
+console.log('全部通过');

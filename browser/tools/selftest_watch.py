@@ -774,6 +774,68 @@ chk("图文 `_<ID>_1` 能认出来", "7700819404212352697" in _aids, _aids)
 chk("小序号 `_1` 不会被当成 ID", len(_aids) == 3, _aids)
 chk("目录不存在不炸", W.local_aids(os.path.join(_td, "没有这个目录")) == set())
 
+print("\n[25] 全量补齐被下载额度打断：游标必须退回，剩下的不能丢（2026-11-15）")
+# 线上实况：上一轮额度被前一位作者吃光，这一批「发现 6 条待补作品」一条没下，
+# 可游标已经翻到下一段、收尾又把基线推到最新 → 那一批候选永久跳过。
+# 修法：budget_hit 时把 bulk_cursor 退回本批起点、轮数不累加，下轮重翻同一段。
+_orig_dl25 = W.download_aweme
+
+
+def _fake_dl25(dy, a, folder, nick, dl, out=None):
+    """假下载器：真写一个空文件，让 budget 正常递减（其余用例靠它必失败）。"""
+    os.makedirs(folder, exist_ok=True)
+    p = os.path.join(folder, str(a.get("aweme_id") or "x") + ".mp4")
+    with open(p, "wb") as fp:
+        fp.write(b"0")
+    if out is not None:
+        out.append(p)
+    return [p], 1, ""
+
+
+try:
+    W.download_aweme = _fake_dl25
+    _works25 = [mk_aweme("q%d" % i, int(now - i * 3600), "作品%d" % i) for i in range(30)]
+    st25 = fresh_state()
+    st25["authors"]["q"] = {"bulk": True, "bulk_cursor": "0", "bulk_more": True,
+                            "bulk_rounds": 0, "bulk_newest": 0, "bulk_dl": 0,
+                            "last_ts": 0, "seen": [], "downloads": 0, "fails": {}}
+    # 一页只给 20 条（full_pages=1），单轮只能下 1 条 → 第一批必定被额度打断
+    w25 = base_watch(["q"])
+    w25["settings"]["full_pages"] = 1
+    w25["settings"]["max_per_round"] = 1
+    w25["settings"]["gap"] = 0.01   # 0 会被 _pace 当成「没设」退回默认 2 秒
+    dy25 = FakeDy({"SECq": _works25})
+    lib25 = {"q": set()}
+    folders25 = {"q": os.path.join(W.paths.SCAN_ROOT, "UIDq_Nq_发布作品")}
+    os.makedirs(folders25["q"], exist_ok=True)
+
+    W.scan_round(dy25, w25, st25, lib25, folders25, douk_ids=set())
+    sq = st25["authors"]["q"]
+    chk("额度打断后仍标着「全量中」", bool(sq.get("bulk")), sq.get("bulk"))
+    chk("游标退回本批起点（0），不是翻到下一段", str(sq.get("bulk_cursor")) == "0",
+        sq.get("bulk_cursor"))
+    chk("被打断的那一轮不累加轮数", int(sq.get("bulk_rounds") or 0) == 0, sq.get("bulk_rounds"))
+    chk("基线没被推到最新（否则剩下的永远补不回来）",
+        int(sq.get("last_ts") or 0) < int(now - 5 * 3600), sq.get("last_ts"))
+
+    # 接着跑 12 轮：每轮 1 条，30 条应该全部补齐，且没有一条被跳过
+    _got25 = 0
+    for _ in range(40):
+        if not st25["authors"]["q"].get("bulk"):
+            break
+        _r = W.scan_round(dy25, w25, st25, lib25, folders25, douk_ids=set())
+        _got25 += int(_r.get("downloaded") or 0)
+    _files25 = [n for n in os.listdir(folders25["q"]) if n.endswith(".mp4")]
+    chk("30 条作品全部补下来（一条不剩）", len(_files25) == 30, "文件 %d 个" % len(_files25))
+    chk("没有同一作品下两遍", len(set(_files25)) == len(_files25), len(_files25))
+    chk("全部补完才收尾（bulk=False、写了 full_done_for）",
+        not st25["authors"]["q"].get("bulk") and bool(st25["authors"]["q"].get("bulk_done")),
+        st25["authors"]["q"].get("bulk"))
+    chk("收尾把基线推到最新作品", int(st25["authors"]["q"].get("last_ts") or 0) >= int(now - 3600),
+        st25["authors"]["q"].get("last_ts"))
+finally:
+    W.download_aweme = _orig_dl25
+
 print("\n========================")
 
 if FAIL:

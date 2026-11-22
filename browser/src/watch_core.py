@@ -1993,6 +1993,9 @@ def _begin_bulk(st):
     st["bulk_cursor"] = "0"
     st["bulk_rounds"] = 0
     st["bulk_newest"] = 0
+    # 这一次全量到底补下多少条：收尾时打给用户看（2026-11-15 用户问「补了怎么没看到」，
+    # 光有「完成」两个字说明不了任何事）
+    st["bulk_dl"] = 0
 
 
 def _end_bulk(st, newest=0):
@@ -2006,7 +2009,7 @@ def _end_bulk(st, newest=0):
     st["last_ts"] = max(int(st.get("last_ts") or 0),
                         int(st.get("bulk_newest") or 0),
                         int(newest or 0))
-    for k in ("bulk_more", "bulk_cursor", "bulk_rounds", "bulk_newest"):
+    for k in ("bulk_more", "bulk_cursor", "bulk_rounds", "bulk_newest", "bulk_dl"):
         st.pop(k, None)
 
 
@@ -2570,9 +2573,17 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
         # **游标必须接着上次的往下翻**（2026-11-13 修）：以前每次都从 "0" 开始，
         # 只有「翻满 800 条还没到底」的作者会一直停在最近那 800 条上，
         # has_more 永远为真 → 每 60 秒重翻 40 页 → 日志天天「还没翻到底」。
+        #
+        # **但游标只能在这一批真处理完之后才往前走**（2026-11-15 修）：
+        # 以前一取到 _next 就落盘，碰上「本轮下载额度已经用完」的批（很常见 ——
+        # 前一位作者把 max_per_round 吃掉一半），这一批一条没下、游标却翻到下一段，
+        # 收尾再把基线推到最新 → 这一批里没下的候选**永久跳过**。
+        # 用户 11-15 报的「发现 6 条待补作品却没补」就是这么来的（当天有 6 位作者中招）。
+        _cur_used = ""
         if st.get("bulk") and author_dir:
             try:
                 _cur = str(st.get("bulk_cursor") or "0")
+                _cur_used = _cur
                 more, _has_more, _next = dy.author_works(
                     sec, pages=int(cfg.get("full_pages") or 40), with_more=True,
                     start_cursor=_cur)
@@ -2593,6 +2604,7 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
                     # 接着翻却一条都没了 = 确实到底了（抖音偶尔 has_more 给得不准）
                     st["bulk_more"] = False
             except Exception as e:
+                _cur_used = ""
                 log("· %s 全量翻页失败（不影响本轮，下轮再补）：%s" % (nick, str(e)[:60]))
 
         # 候选：比基线新、且没处理过的（「首次全量」阶段不看基线，只看有没有处理过）
@@ -2660,22 +2672,25 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
                     log("· %s 全量还没翻到底（第 %d 轮），1 分钟后接着翻"
                         % (nick, int(st.get("bulk_rounds") or 1)))
                 else:
+                    _bulk_got = int(st.get("bulk_dl") or 0)
                     _end_bulk(st, newest)
                     st["full_done_for"] = _full_stamp
-                    log("✔ %s 首次全量补齐完成（现有作品都过了一遍），之后按新作品追" % nick)
+                    log("✔ %s 首次全量补齐完成（这次补下 %d 条，现有作品都过了一遍），之后按新作品追"
+                        % (nick, _bulk_got))
             _save()
             time.sleep(_pace(cfg))
             continue
 
         stats["new"] += len(cand)
-        log("★ %s 发现 %d 条%s（最新 %s）"
-            % (nick, len(cand), "待补作品" if bulk else "新作品",
-               datetime.fromtimestamp(max(c[0] for c in cand)).strftime("%m-%d %H:%M")))
-
         no_folder = False
         budget_hit = False
+        # 这一批候选的**真实**去向，处理完才一起打（2026-11-15）：
+        # 以前的 ★ 行印的是「候选数」，而按名字的 is_known 要进循环才判 —— 全部命中时
+        # 日志会喊「发现 6 条待补作品」然后一条不下，看着就像「补了没补上」。
+        n_known = n_fail = n_dl = n_left = 0
         for ct2, a in cand:
             if budget <= 0:
+                n_left = len(cand) - n_dl - n_known - n_fail
                 log("· 本轮达到下载上限（%d 条），剩下的下一轮再下" % cfg["max_per_round"])
                 budget_hit = True
                 break
@@ -2694,6 +2709,7 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
                 seen.add(aid)
                 st["last_ts"] = max(int(st.get("last_ts") or 0), ct2)
                 stats["skipped"] += 1
+                n_known += 1
                 continue
             if not author_dir:
                 # 本地库里还没有这位作者的文件夹：按 DouK 的命名规则现场建一个。
@@ -2724,6 +2740,8 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
                 stats["downloaded"] += 1
                 stats["bytes"] += size
                 st["downloads"] = int(st.get("downloads") or 0) + 1
+                st["bulk_dl"] = int(st.get("bulk_dl") or 0) + 1
+                n_dl += 1
                 # last_new 是「我们下到它的时刻」= 本地时钟，只给调试看，
                 # **不参与分档**（分档只认作品发布时间 last_post / last_ts）
                 st["last_new"] = time.time()
@@ -2748,6 +2766,7 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
                 st.setdefault("fails", {})[aid] = st.get("fails", {}).get(aid, 0) + 1
                 stats["errors"].append("%s %s：%s" % (nick, aid, err[:70]))
                 log("  ✗ %s 下载失败：%s" % ((desc or aid)[:26], err[:90]))
+                n_fail += 1
             else:
                 # 文件已存在：算处理过了。但必须满足「这条作品的 ID 已经进了判重账本」
                 # （download_aweme 确认同名文件属于本条时会把 ID 补记进 DouK 记录）。
@@ -2757,10 +2776,27 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
                     seen.add(aid)
                     st["last_ts"] = max(int(st.get("last_ts") or 0), ct2)
                     stats["skipped"] += 1
+                    n_known += 1
                 else:
                     stats["failed"] += 1
                     st.setdefault("fails", {})[aid] = st.get("fails", {}).get(aid, 0) + 1
                     log("  ⇢ %s 同名文件归属不明，下轮再试" % ((desc or aid)[:26]))
+                    n_fail += 1
+
+        # 这一批的真实结果（2026-11-15）：用户看到的必须是「下了几条 / 几条本地已有」，
+        # 不是「发现 N 条待补作品」然后什么都没发生。
+        _label = "待补作品" if bulk else "新作品"
+        if n_dl:
+            log("★ %s 下载 %d 条%s（这一批候选 %d 条：本地已有 %d、失败 %d%s）"
+                % (nick, n_dl, _label, len(cand), n_known, n_fail,
+                   "、%d 条等下轮" % n_left if n_left else ""))
+        elif n_fail:
+            log("· %s 候选 %d 条一个都没下成：失败 %d、本地已有 %d%s"
+                % (nick, len(cand), n_fail, n_known,
+                   "、%d 条等下轮" % n_left if n_left else ""))
+        else:
+            log("· %s 候选 %d 条都已在本地（按文件名 / 作品 ID 判重命中），没有要下的"
+                % (nick, len(cand)))
 
         if no_folder:
             # 只在每轮说一次，别为每条作品刷屏；1 小时后再看，作者进库后会自动补上
@@ -2782,8 +2818,16 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
         #   作者还没有文件夹（no_folder）时不动它：等它进库了再补。
         if st.get("bulk") and not dry and not no_folder:
             if budget_hit:
+                # 这一批**没处理完**：游标必须退回本批起点，下一轮重翻同一段。
+                # 不退回的话（2026-11-15 之前的写法）剩下的候选会被下面的
+                # _end_bulk 基线永久挡在门外 —— 用户报的「发现待补作品却没补」就是这个。
+                # 重翻不会重复下载：已下过的作品 ID 在 douk_ids / dl_ids 里，直接跳过。
+                if _cur_used:
+                    st["bulk_cursor"] = _cur_used
+                    st["bulk_rounds"] = max(0, int(st.get("bulk_rounds") or 1) - 1)
                 st["next_check"] = time.time() + 300
-                log("· %s 首次全量还没补完，5 分钟后接着补" % nick)
+                log("· %s 首次全量还没补完（这批还剩 %d 条没下），5 分钟后接着补"
+                    % (nick, n_left if n_left > 0 else max(0, len(cand) - n_dl)))
             elif _bulk_next(st, cfg, nick):
                 # 这一批下完了，但列表还没翻到底（作品多）：1 分钟后再翻一轮，
                 # 别按档位睡到几小时后，那样「全部作品」要等好几天才补齐
@@ -2791,9 +2835,12 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
                 log("· %s 全量还没翻到底（第 %d 轮），1 分钟后接着翻"
                     % (nick, int(st.get("bulk_rounds") or 1)))
             else:
+                _bulk_got = int(st.get("bulk_dl") or 0)
                 _end_bulk(st, newest)
                 st["full_done_for"] = _full_stamp
-                log("✔ %s 首次全量补齐完成（现有作品都过了一遍），之后按新作品追" % nick)
+                # 把「到底补下多少条」说出来：只说「完成」用户看不出任何东西
+                log("✔ %s 首次全量补齐完成（这次补下 %d 条，现有作品都过了一遍），之后按新作品追"
+                    % (nick, _bulk_got))
 
         # 记忆裁剪
         st["seen"] = list(seen)[-int(cfg.get("seen_keep") or 400):]

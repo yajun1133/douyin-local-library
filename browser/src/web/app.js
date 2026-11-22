@@ -10552,6 +10552,34 @@ function wvStamp(ts) {
            p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
 }
 
+// 追更横栏的列定义（2026-11-15）：作者 / 操作两列永远在，中间四列受「界面显示项」控制。
+// 表头不能写死在 index.html 里 —— 少显示一列就要连 colgroup 宽度、空态 colspan 一起重算。
+const WV_TABLE_COLS = [
+    { key: 'name', field: '', always: true, label: '作者', cls: '', sort: 'name', w: '' },
+    { key: 'works', field: 'works', label: '作品', cls: 'wv-num', sort: 'works', w: '72px' },
+    { key: 'dl', field: 'dl', label: '追更下载', cls: 'wv-num', sort: 'dl', w: '84px' },
+    { key: 'when', field: 'when', label: '检查', cls: 'wv-when-col', sort: 'next', w: '116px' },
+    { key: 'state', field: 'state', label: '状态', cls: '', sort: '', w: '150px' },
+    { key: 'ops', field: '', always: true, label: '', cls: 'wv-ops-col', sort: '', w: '190px' },
+];
+
+function wvBuildTableHead(cols) {
+    const tbl = document.querySelector('#wvTableWrap table.wv-tbl-watch');
+    if (!tbl) return;
+    const cg = tbl.querySelector('colgroup');
+    if (cg) cg.innerHTML = cols.map((c) => '<col' + (c.w ? ' style="width:' + c.w + '"' : '') + '>').join('');
+    const tr = tbl.querySelector('thead tr');
+    if (tr) {
+        tr.innerHTML = cols.map((c) => {
+            const cls = [c.cls, c.sort ? 'wv-th-sort' : ''].filter(Boolean).join(' ');
+            const attrs = c.sort
+                ? ' data-sort="' + c.sort + '" onclick="wvSortBy(\'' + c.sort + '\')"'
+                : '';
+            return '<th class="' + cls + '"' + attrs + '>' + c.label + '</th>';
+        }).join('');
+    }
+}
+
 function wvRenderTable(rowsAll) {
     const tb = document.getElementById('wvTbody');
     if (!tb) return;
@@ -10596,9 +10624,15 @@ function wvRenderTable(rowsAll) {
     }
 
     const emptyMsg = rowsAll.length ? '当前筛选没有匹配的作者' : '名单是空的，先在上面加几位';
+    // 列按「设置 → 界面显示项 → 追更页」走：作者和操作两列永远在，其余可关。
+    // 关一列不只是藏起来 —— 表头、colgroup 宽度、空态 colspan 都要跟着重算，
+    // 否则会留下一条没有标题的空白列（比不显示更难看）。
+    const cols = WV_TABLE_COLS.filter((c) => c.always || uiOn('watch', c.field));
+    wvBuildTableHead(cols);
+    const nCol = cols.length;
     // 横栏这边保留这张表（卡片模式下它被隐藏，但数据还留着）
     if (!rows.length) {
-        tb.innerHTML = '<tr><td colspan="6" class="wv-empty">' + emptyMsg + '</td></tr>';
+        tb.innerHTML = '<tr><td colspan="' + nCol + '" class="wv-empty">' + emptyMsg + '</td></tr>';
     } else {
         tb.innerHTML = rows.map((r) => {
             const st = wvTierTag(r);
@@ -10632,20 +10666,24 @@ function wvRenderTable(rowsAll) {
 
             const lastPostTip = '最新作品发布于 ' + wvStamp(r.last_post) +
                 '（分档就是按这个时间算的，精确到秒）';
-            return '<tr class="wv-link' + (r.enabled ? '' : ' wv-off') + '" data-uid="' + escapeHtml(r.uid) + '" tabindex="0">' +
-                '<td>' + nm + (r.in_lib ? '' : ' <span class="wv-tag off">不在库</span>') + '</td>' +
-                '<td class="wv-num">' + (r.works || 0) + '</td>' +
-                '<td class="wv-num">' + (r.downloads || '—') + '</td>' +
-                '<td>' + when + '</td>' +
-                '<td><span title="' + escapeHtml(lastPostTip) + '">' + st + '</span>' +
-                    (stop ? ' ' + stop : '') + bulkTag + extra + '</td>' +
-                '<td class="wv-ops">' +
+            // 单元格按当前可见列拼，顺序和表头一致
+            const cell = {
+                name: '<td>' + nm + (r.in_lib ? '' : ' <span class="wv-tag off">不在库</span>') + '</td>',
+                works: '<td class="wv-num">' + (r.works || 0) + '</td>',
+                dl: '<td class="wv-num">' + (r.downloads || '—') + '</td>',
+                when: '<td>' + when + '</td>',
+                state: '<td><span title="' + escapeHtml(lastPostTip) + '">' + st + '</span>' +
+                    (stop ? ' ' + stop : '') + bulkTag + extra + '</td>',
+                ops: '<td class="wv-ops">' +
                     '<button class="btn btn-mini" data-act="probe" data-uid="' + escapeHtml(r.uid) + '"' +
                         ' title="立刻查一次这位作者（停用的也能查；因扫不到被停用的，查到作品会自动恢复追更）">探测</button>' +
                     '<button class="btn btn-mini" data-act="toggle" data-uid="' + escapeHtml(r.uid) + '">' +
                         (r.enabled ? '停用' : '启用') + '</button>' +
                     '<button class="btn btn-mini" data-act="remove" data-uid="' + escapeHtml(r.uid) + '">移出</button>' +
-                '</td></tr>';
+                '</td>',
+            };
+            return '<tr class="wv-link' + (r.enabled ? '' : ' wv-off') + '" data-uid="' + escapeHtml(r.uid) + '" tabindex="0">' +
+                cols.map((c) => cell[c.key] || '').join('') + '</tr>';
         }).join('');
     }
 
@@ -10656,32 +10694,62 @@ function wvRenderTable(rowsAll) {
         box.innerHTML = '<div class="wv-empty">' + emptyMsg + '</div>';
         return;
     }
+    // 2026-11-15 用户要求：卡片模式要长得跟**主页作者卡**一样（带作者封面），
+    // 不是现在这种纯文字小方块。所以直接复用 .author-card / .author-cover /
+    // .author-info / .author-tags 这套结构和类名，视觉上跟「全部作者」逐像素一致；
+    // .wv-citem 只是留作点击/键盘事件的钩子（别删，见 bindWatchEvents）。
     box.innerHTML = rows.map((r) => {
         const stop = wvStopTag(r);
         const nextTxt = r.enabled
             ? (r.next_check ? wvAgo(r.next_check) + '查' : '—')
             : (r.probe_at ? wvAgo(r.probe_at) + '探' : '停用中');
-        return '<div class="wv-citem' + (r.enabled ? '' : ' wv-off') + '" data-uid="' + escapeHtml(r.uid) + '" tabindex="0">' +
-            '<div class="wv-ci-top">' +
-                '<span class="wv-ci-name" title="' + escapeHtml(r.nickname) + '">' + escapeHtml(r.nickname) + '</span>' +
-                wvTierTag(r) + (stop ? ' ' + stop : '') +
-            '</div>' +
-            '<div class="wv-ci-nums">' +
-                '<span><b>' + (r.works || 0) + '</b> 作品</span>' +
-                '<span><b>' + (r.downloads || 0) + '</b> 追更下载</span>' +
-            '</div>' +
-            '<div class="wv-ci-sub" title="最新作品发布于 ' + wvStamp(r.last_post) + '（分档按这个时间，精确到秒）">' +
-                '最新 ' + wvStamp(r.last_post) + '</div>' +
-            '<div class="wv-ci-sub2">下次 ' + nextTxt +
-                (r.bulk ? ' · <span class="wv-ci-bulk">全量中</span>' : '') +
-                (r.fails ? ' · ' + r.fails + ' 失败' : '') + '</div>' +
-            '<div class="wv-ci-ops">' +
-                '<button class="btn btn-mini" data-act="probe" data-uid="' + escapeHtml(r.uid) + '" title="立刻查一次">探测</button>' +
-                '<button class="btn btn-mini" data-act="toggle" data-uid="' + escapeHtml(r.uid) + '">' +
-                    (r.enabled ? '停用' : '启用') + '</button>' +
-                '<button class="btn btn-mini" data-act="remove" data-uid="' + escapeHtml(r.uid) + '">移出</button>' +
+        const star = r.starred ? '⭐' : '';
+        const cover = coverUrlFrom(r.cover);
+        const coverHtml = cover
+            ? `<img class="author-cover cm-${state.coverMode}" src="${cover}" loading="lazy" alt="" onerror="coverBroken(this)">`
+            : `<div class="author-cover placeholder cm-${state.coverMode}" style="display:flex;align-items:center;justify-content:center;font-size:32px">📱</div>`;
+        // 徽章：账号状态 / 等级 / 频率 / 标签（跟主页作者卡同序：状态→等级→频率→标签）
+        const chips = !uiOn('watch', 'chips') ? '' : [statusTagHtml(r.status), levelTagHtml(r.level),
+                       freqTagHtml(r.freq, r.status),
+                       ...sortTags(r.tags || []).map((t) => `<span class="mini-tag">${escapeHtml(t)}</span>`)]
+            .filter(Boolean).join('');
+        // 「N 作品 · 追更 M」「下次 …」两项也各自受开关控制（只留名字的极简模式）
+        const nums = [
+            uiOn('watch', 'works') ? (r.works || 0) + ' 作品' : '',
+            uiOn('watch', 'dl') ? '追更 ' + (r.downloads || 0) : '',
+        ].filter(Boolean).join(' · ');
+        return '<div class="author-card wv-citem wv-ccard' + (r.enabled ? '' : ' wv-off') +
+            '" data-uid="' + escapeHtml(r.uid) + '" tabindex="0">' +
+            '<span class="watch-badge' + (r.enabled ? '' : ' off') + '" title="' +
+                (r.enabled ? '在追更名单里：发新作品会自动下载'
+                           : '在追更名单里但已停用：不自动查新作品，可以手动探测或重新启用') + '">' +
+                (r.enabled ? '追更' : '已停用') + '</span>' +
+            coverHtml +
+            '<div class="author-info">' +
+                '<div class="author-name">' + star + escapeHtml(r.nickname) +
+                    (uiOn('watch', 'state')
+                        ? '<span class="wv-cc-tier">' + wvTierTag(r) + (stop ? stop : '') + '</span>' : '') +
+                    '</div>' +
+                (nums ? '<div class="author-meta" title="本地作品 ' + (r.works || 0) + ' 个，追更下载 ' +
+                    (r.downloads || 0) + ' 条">' + nums + '</div>' : '') +
+                '<div class="author-meta" title="最新作品发布于 ' + wvStamp(r.last_post) +
+                    '（分档按这个时间，精确到秒）">最新 ' + wvStamp(r.last_post) + '</div>' +
+                (chips ? '<div class="author-tags">' + chips + '</div>' : '') +
+                (uiOn('watch', 'when')
+                    ? '<div class="wv-cc-sub" title="' + (r.enabled ? '下次检查' : '下次自动探测') + '">下次 ' +
+                        nextTxt + (r.bulk ? ' · <span class="wv-ci-bulk">全量中</span>' : '') +
+                        (r.fails ? ' · ' + r.fails + ' 失败' : '') + '</div>'
+                    : '') +
+                '<div class="wv-ci-ops">' +
+                    '<button class="btn btn-mini" data-act="probe" data-uid="' + escapeHtml(r.uid) + '" title="立刻查一次">探测</button>' +
+                    '<button class="btn btn-mini" data-act="toggle" data-uid="' + escapeHtml(r.uid) + '">' +
+                        (r.enabled ? '停用' : '启用') + '</button>' +
+                    '<button class="btn btn-mini" data-act="remove" data-uid="' + escapeHtml(r.uid) + '">移出</button>' +
+                '</div>' +
             '</div></div>';
     }).join('');
+    // 封面是懒加载的，复用全站那个观察器；不调的话图不会出来
+    observeThumbs(box);
 }
 
 function wvRenderAccounts(d) {

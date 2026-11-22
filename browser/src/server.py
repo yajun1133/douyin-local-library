@@ -3260,6 +3260,14 @@ def _watch_status():
             "enabled": bool(a.get("enabled", True)),
             "works": len(acc.get("works") or []),
             "in_lib": bool(acc),
+            # 卡片模式要长得跟主页作者卡一样（用户 2026-11-15：「卡片样式弄成主页那种，
+            # 是带作者封面的」）→ 封面 + 账号状态 / 等级 / 频率 / 标签一起给过去
+            "cover": acc.get("cover") or None,
+            "level": str(acc.get("level") or "").strip(),
+            "freq": str(acc.get("update_freq") or "").strip(),
+            "status": str(acc.get("status") or "").strip(),
+            "tags": [str(t).strip() for t in (acc.get("tags") or []) if str(t).strip()],
+            "starred": bool(acc.get("starred")),
             "downloads": int(s.get("downloads") or 0),
             "last_scan": s.get("last_scan") or "",
             "next_check": float(s.get("next_check") or 0),

@@ -10450,8 +10450,10 @@ function wvOpenNoApi(el) {
 // 设置项回填。用户正在改任意一个输入框时不要回填 —— 否则 5 秒轮询会把
 // 刚敲进去的数字重置掉（老页面上踩过这个坑，这里保留同样的保护）。
 function wvRenderSettings(d) {
+    // 设置原文留着：表里「停用的作者每 N 天回探一次」那句提示要跟着设置变
+    wvState.settings = d.settings || {};
     const IDS = ['wvSBoil', 'wvSHot', 'wvSWarm', 'wvSCool', 'wvSChill', 'wvSFrozen',
-                 'wvSGap', 'wvSBudget', 'wvSMax', 'wvSAuto',
+                 'wvSGap', 'wvSBudget', 'wvSMax', 'wvSProbe', 'wvSAuto',
                  'wvSBoilU', 'wvSHotU', 'wvSWarmU', 'wvSCoolU', 'wvSChillU', 'wvSFrozenU'];
     const editing = IDS.some((id) => document.activeElement === document.getElementById(id));
     if (editing) return;
@@ -10468,6 +10470,8 @@ function wvRenderSettings(d) {
     put('wvSGap', s.gap);
     put('wvSMax', s.max_per_round);
     put('wvSBudget', s.daily_budget);
+    // 停用回探间隔（天）：以前写死 7 天，2026-11-15 起可改
+    put('wvSProbe', s.no_api_probe_days || 7);
     // 「追更内容」下拉 2026-11-08 删了（用户不需要）。服务端的 content 一并保持原值，
     // 保存时继续把当前值带回去，别因为界面上没这个控件就把它重置成 all。
     wvState.content = s.content || 'all';
@@ -10649,13 +10653,14 @@ function wvRenderTable(rowsAll) {
                   escapeHtml(r.nickname) + '</b></span>';
 
             // 「检查」一列叠两行：上次查过 / 下次大概什么时候。
-            // 停用的行第二行显示「下次自动探测」—— 停用不等于不管，每 7 天回探一枪。
+            // 停用的行第二行显示「下次自动探测」—— 停用不等于不管，到点回探一枪。
+            const _probeDays = (wvState.settings && wvState.settings.no_api_probe_days) || 7;
             const nextTxt = r.enabled
                 ? (r.next_check ? wvAgo(r.next_check) : '—')
                 : (r.probe_at ? wvAgo(r.probe_at) + '探' : '—');
             const nextTip = r.enabled
                 ? '下次检查'
-                : (r.probe_at ? '下次自动探测（停用的作者每 7 天回探一次，探到作品自动恢复）'
+                : (r.probe_at ? '下次自动探测（停用的作者每 ' + _probeDays + ' 天回探一次，探到作品自动恢复）'
                               : '已停用，没有安排自动探测（可以点「探测」手动查一次）');
             // 悬停里给到秒：用户要的是「作品发布时间精确到秒」，那也是分档的依据
             const when = '<div class="wv-when">' +
@@ -10955,6 +10960,8 @@ function wvSaveCfg(okMsg) {
             max_per_round: num('wvSMax'),
             gap: num('wvSGap'),
             daily_budget: num('wvSBudget'),
+            // 停用回探间隔（天）：留空/0 时不传（JSON 会把 undefined 丢掉），服务端保持原值
+            no_api_probe_days: num('wvSProbe') >= 1 ? Math.round(num('wvSProbe')) : undefined,
             content: content,
         },
     }, okMsg || '已保存');

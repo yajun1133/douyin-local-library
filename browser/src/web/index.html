@@ -747,6 +747,10 @@
                                                 <div class="wv-amt"><input type="number" id="wvSFrozen" min="1" step="1"><select id="wvSFrozenU" onchange="wvUnitChanged('wvSFrozen')"><option value="1">秒</option><option value="60">分钟</option><option value="3600">小时</option><option value="86400">天</option></select></div>
                                                 <span class="u">3 个月以上没更</span></div>
                                             <div class="wv-f"><label for="wvSGap">每个作者间隔</label><input type="number" id="wvSGap" min="1" step="0.5"><span class="u">秒 · 别低于 2</span></div>
+                                            <!-- 2026-11-15 用户要求：停用的回探间隔要能改（以前写死 7 天） -->
+                                            <div class="wv-f"><label for="wvSProbe">停用回探间隔</label>
+                                                <input type="number" id="wvSProbe" min="1" step="1">
+                                                <span class="u">天 · 停用的作者多久自动探一次</span></div>
                                             <div class="wv-f"><label for="wvSBudget">每日请求上限</label><input type="number" id="wvSBudget" min="100" step="500"><span class="u">次 · 全部号合计</span></div>
                                             <div class="wv-f"><label for="wvSMax">单轮下载上限</label><input type="number" id="wvSMax" min="1" step="1"><span class="u">条 · 防一次性爆量</span></div>
                                             <div class="wv-f wv-f-check">

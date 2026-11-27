@@ -3739,7 +3739,11 @@ def _watch_toggle(uid, enabled=None):
         return {"ok": False, "error": "名单里没有这个 uid"}
     WC.save_watch(watch)
     if hit.get("enabled", True):
+        # 「扫不到」连败计数清零（否则下一轮扫空又立刻被停用）
         _reset_no_api_rounds(uid)
+        # 2026-11-15：重新启用后立刻排一次全量补扫 —— 停用期间发的作品，
+        # 只按档位看第一页会漏，用户要的是「恢复了就扫一遍是否更新」
+        WC.request_catchup(uid, hit.get("nickname") or "")
     return {"ok": True, "enabled": bool(hit.get("enabled"))}
 
 
@@ -3838,6 +3842,8 @@ def _watch_mark(uid, enabled=True, sec_uid="", nickname="", interval=None):
     watch = WC.load_watch()
     authors = watch.get("authors") or []
     hit = next((a for a in authors if str(a.get("uid")) == uid), None)
+    # 之前是停用/不在名单：这次点亮等于「恢复」，等下要排一次全量补扫（2026-11-15）
+    was_off = bool(hit) and not bool(hit.get("enabled", True))
 
     if enabled:
         acc = (CACHE.get("accounts") or {}).get(uid) or {}
@@ -3867,6 +3873,9 @@ def _watch_mark(uid, enabled=True, sec_uid="", nickname="", interval=None):
             # 从详情页把这位置重新点亮：同样要清掉「扫不到」的连败计数，
             # 否则下一轮一扫空又被自动停用（2026-11-13）
             _reset_no_api_rounds(uid)
+            if was_off:
+                # 停用 → 启用：停用期间的作品要整体补一遍，别只按档位看第一页
+                WC.request_catchup(uid, nick)
         return {"ok": True, "watching": True, "added": hit is None,
                 "interval": iv if iv is not None else int((hit or {}).get("interval") or 0),
                 "count": len(authors)}

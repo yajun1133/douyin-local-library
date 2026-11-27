@@ -781,6 +781,16 @@ print("\n[25] 全量补齐被下载额度打断：游标必须退回，剩下的
 _orig_dl25 = W.download_aweme
 
 
+def _fake_files(folder, a, out=None):
+    os.makedirs(folder, exist_ok=True)
+    p = os.path.join(folder, str(a.get("aweme_id") or "x") + ".mp4")
+    with open(p, "wb") as fp:
+        fp.write(b"0")
+    if out is not None:
+        out.append(p)
+    return [p], 1, ""
+
+
 def _fake_dl25(dy, a, folder, nick, dl, out=None):
     """假下载器：真写一个空文件，让 budget 正常递减（其余用例靠它必失败）。"""
     os.makedirs(folder, exist_ok=True)
@@ -835,6 +845,49 @@ try:
         st25["authors"]["q"].get("last_ts"))
 finally:
     W.download_aweme = _orig_dl25
+
+print("\n[26] 停用的作者恢复启用：要立刻排一次全量补扫（2026-11-15 用户要求）")
+# 停用期间可能攒了几十条，恢复后只按档位看第一页会漏 —— 启用就要切成「全量补一遍」
+st26 = fresh_state()
+st26["authors"]["r"] = {"last_ts": int(now - 30 * 86400), "seen": [], "downloads": 0,
+                        "fails": {}, "last_post": int(now - 30 * 86400),
+                        "next_check": now + 3 * 86400}     # 冻档：三天后才轮到
+st26["no_api"] = {"r": {"rounds": 3, "ts": now - 2 * 86400, "nickname": "Nr"}}
+W.save_state(st26)
+w26 = base_watch(["r"])
+w26["authors"][0]["enabled"] = False
+_due0 = [x for x in W.which_authors_due(w26, st26) if str(x.get("uid")) == "r"]
+chk("停用期间不查（探测时间还没到）", not _due0, [x.get("uid") for x in _due0])
+
+chk("request_catchup 写成功", W.request_catchup("r", "Nr"), "")
+st26b = W.load_state()
+s26 = st26b["authors"]["r"]
+chk("切成了全量补扫", bool(s26.get("bulk")) and str(s26.get("bulk_cursor")) == "0", s26.get("bulk"))
+chk("next_check 归零（下一轮第一个查他）", float(s26.get("next_check") or 0) == 0,
+    s26.get("next_check"))
+chk("「扫不到」记录被摘掉", "r" not in (st26b.get("no_api") or {}), st26b.get("no_api"))
+w26["authors"][0]["enabled"] = True
+_due1 = [x for x in W.which_authors_due(w26, st26b, now=now) if str(x.get("uid")) == "r"]
+chk("启用后立刻到点", bool(_due1), "")
+
+# 收尾：全量跑完只补缺的（已有的靠 ID 账本挡住）
+_works26 = [mk_aweme("r%d" % i, int(now - i * 3600), "作品%d" % i) for i in range(5)]
+_orig_dl26 = W.download_aweme
+_orig_save26 = W.save_item
+try:
+    W.download_aweme = lambda dy, a, folder, nick, dl, out=None: (_fake_files(folder, a, out))
+    W.save_item = lambda *a, **k: (0, "", "自检里不许真联网")
+    _lib26 = {"r": {(__import__("datetime").datetime.fromtimestamp(now - 3600).strftime("%Y-%m-%d"),
+                     W.work_key("作品0", CFG["desc_len"]))}}
+    _r26 = W.scan_round(FakeDy({"SECr": _works26}), w26, st26b, _lib26,
+                        {"r": os.path.join(W.paths.SCAN_ROOT, "UIDr_Nr_发布作品")}, douk_ids=set())
+    chk("全量补扫：只下本地没有的那 4 条", int(_r26.get("downloaded") or 0) == 4,
+        "downloaded=%s skipped=%s" % (_r26.get("downloaded"), _r26.get("skipped")))
+    chk("补完就收尾（不再挂着全量中）", not st26b["authors"]["r"].get("bulk"), "")
+finally:
+    W.download_aweme = _orig_dl26
+    W.save_item = _orig_save26
+
 
 print("\n========================")
 

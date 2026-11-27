@@ -737,6 +737,37 @@ def set_watch_enabled(uid, enabled):
     return True
 
 
+def request_catchup(uid, nick=""):
+    """作者从「停用」被重新启用后，立刻排一次「全量补一遍」（2026-11-15 用户要求）。
+
+    为什么不能只依赖档位：停用期间可能攒了几十条作品，恢复后按档位只看第一页
+    （而且第二页往后要等下一轮），等于把停用那段漏掉。这里把 state 切成
+    bulk=True + next_check=0 —— 下一轮第一个查他，从最新一页往后整体翻一遍，
+    已有的作品由 ID 账本挡住，不会重复下载。
+
+    状态里没有这位（从没扫过）就不动：那种情况 which_authors_due 本来就会立刻查，
+    扫完自动建基线/全量，不需要额外标记。
+    """
+    uid = str(uid or "").strip()
+    if not uid:
+        return False
+    state = load_state()
+    st = (state.get("authors") or {}).get(uid)
+    if not isinstance(st, dict):
+        return False
+    if not st.get("bulk"):
+        _begin_bulk(st)
+    st["catch_up"] = time.time()
+    st["next_check"] = 0        # 0 = 立刻到点，下一轮第一个查他
+    st.pop("last_scan", None)   # 面板上「上次检查」那格也跟着重来，别显示停用前的旧时间
+    if state.get("no_api"):
+        state["no_api"].pop(uid, None)
+    save_state(state)
+    log("↻ %s 重新启用：排一次全量补扫（把停用期间的作品整体过一遍）"
+        % (nick or uid))
+    return True
+
+
 def request_probe(uid):
     """界面上「探测」按钮：让这位作者**下一轮就查一次**。
 
@@ -2443,7 +2474,14 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
                     if set_watch_enabled(uid, True):
                         item["enabled"] = True      # 本轮内存里也认，后面照常走
                         st.pop("next_check", None)  # 旧的下次检查时间做废，重排
+                        # 2026-11-15 用户要求：「停用追更的作者恢复了之后要扫一遍是否更新作品」。
+                        # 停用期间可能攒了几十条，只按档位看第一页会漏 —— 直接切成一次性全量补，
+                        # 把停用那段整体翻一遍（按作品 ID 判重，已有的不会重下）。
+                        if not st.get("bulk"):
+                            _begin_bulk(st)
+                            st["catch_up"] = now
                         log("▶ %s 又能扫到了，已自动恢复启用并摘掉「%s」标签"
+                            "（这次会把停用期间的作品整体补一遍）"
                             % (nick, NO_API_TAG))
             _save()
 

@@ -130,17 +130,56 @@ chk('卡片带追更角标', /watch-badge/.test(cardHtml), '');
 chk('卡片带作品数 / 追更数', cardHtml.indexOf('88 作品') >= 0 && cardHtml.indexOf('追更 5') >= 0, '');
 chk('卡片带档位', /wv-tag/.test(cardHtml), '');
 
-console.log('\n[5] 追更卡片：关掉作品数 / 作者标注 / 检查时间');
+console.log('\n[5] 追更卡片：档位 / 追更标记 / 状态 / 频率 / 标签逐项关（2026-11-15 拆分后）');
+T.uiFields.watch.tier = false;
+T.wvRenderTable([W]);
+let c5 = (cells['wvCards'] || {}).innerHTML || '';
+chk('档位关掉后卡片上没有档位标签', !/wv-tag/.test(c5), '');
+chk('追更标记还在', /watch-badge/.test(c5), '');
+T.uiFields.watch.watchBadge = false;
+T.uiFields.watch.freq = false;
+T.uiFields.watch.tags = false;
+T.uiFields.watch.status = false;
+T.wvRenderTable([W]);
+c5 = (cells['wvCards'] || {}).innerHTML || '';
+chk('追更标记关掉后没有角标', !/watch-badge/.test(c5), '');
+chk('频率关掉后没有 freq-tag', !/freq-tag/.test(c5), '');
+chk('标签关掉后没有「可爱」', c5.indexOf('可爱') < 0, '');
+chk('等级没关 → 还在', /lv-top/.test(c5), '');
 T.uiFields.watch.works = false;
-T.uiFields.watch.chips = false;
+T.uiFields.watch.dl = false;
 T.uiFields.watch.when = false;
+T.uiFields.watch.stopTag = false;
 T.wvRenderTable([W]);
 const card2 = (cells['wvCards'] || {}).innerHTML || '';
 chk('作品数没了', card2.indexOf('88 作品') < 0, '');
-chk('作者标注没了', card2.indexOf('可爱') < 0, '');
+chk('追更下载数没了', card2.indexOf('追更 5') < 0, '');
 chk('「下次 …」没了', card2.indexOf('下次') < 0, '');
 chk('封面 / 名字还在', /author-cover/.test(card2) && card2.indexOf('追更作者') >= 0, '');
 Object.keys(T.uiFields.watch).forEach((k) => { T.uiFields.watch[k] = true; });
+
+console.log('\n[5b] 老版本键迁移：chips / state 拆成新粒度');
+// 模拟「今天早些时候那版」存下来的 localStorage
+store['uiFields'] = JSON.stringify({ watch: { chips: false, state: false } });
+// 重新求值一遍那段初始化（uiFields 是 const，只能新开一个 vm 实例）
+const vm2 = require('vm');
+const sb2 = Object.assign({}, sandbox);
+// document 要给一份干净的：上面 [4] 为了让 wvRenderTable 跑起来改过共享的那份，
+// 直接复用会让版本自检那段拿到一个没有 src 的假节点
+sb2.document = Object.assign({}, sandbox.document,
+    { querySelector: () => null, getElementById: () => null });
+sb2.globalThis = sb2;   // 第 1 个 vm 里 globalThis 指回自己的沙箱，这里也得指回自己
+vm2.createContext(sb2);
+const EXPORTS2 = '\n;globalThis.__t2 = { uiFields };';
+vm2.runInContext(SRC + EXPORTS2, sb2, { filename: 'app2.js' });
+const f2 = sb2.__t2.uiFields.watch;
+chk('chips=false → 状态/等级/频率/标签 都关',
+    f2.status === false && f2.level === false && f2.freq === false && f2.tags === false,
+    JSON.stringify(f2));
+chk('state=false → 档位/停用标签 都关', f2.tier === false && f2.stopTag === false,
+    JSON.stringify(f2));
+chk('其余项仍默认打开', f2.works === true && f2.dl === true && f2.when === true, '');
+delete store['uiFields'];
 
 console.log('\n[6] 新下载页：徽章 / 发布时间 / 每组数量');
 const G = { uid: 'u3', nickname: 'ND作者', watch: true, watch_enabled: true,

@@ -7906,10 +7906,14 @@ const UI_FIELD_DEFS = [
         ['status', '账号状态'], ['level', '等级'], ['freq', '更新频率'],
         ['tags', '标签'], ['watch', '是否追更'], ['lastdl', '最后下载时间'],
     ]],
+    // 2026-11-15 用户要求：「这几个选项要分开，档位和追更标记以及状态频率那些要分开」
+    // —— 以前是「状态（档位/停用/全量中）」+「作者标注（状态/等级/频率/标签）」两个大项，
+    // 想只留档位就做不到。现在一项一项列，勾哪个显示哪个。
     ['watch', '追更页（横栏 / 卡片）', [
-        ['state', '状态（档位 / 停用 / 全量中）'], ['works', '作品数'],
-        ['dl', '追更下载'], ['when', '检查时间'],
-        ['chips', '作者标注（状态 / 等级 / 频率 / 标签）'],
+        ['tier', '档位（沸 / 热 / 温 / 凉 / 寒 / 冻）'], ['stopTag', '停用 / 全量中标签'],
+        ['watchBadge', '追更标记'], ['works', '作品数'], ['dl', '追更下载'],
+        ['when', '检查时间'], ['status', '账号状态'], ['level', '等级'],
+        ['freq', '更新频率'], ['tags', '标签'],
     ]],
     ['export', '导出作者信息（预览名单）', [
         ['tag', '标签'], ['level', '等级'], ['status', '账号状态'], ['latest', '本地保存最新'],
@@ -7925,6 +7929,22 @@ const uiFields = (function () {
     const out = {};
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem('uiFields') || 'null'); } catch (e) { saved = null; }
+    // 老版本（今天早些时候那版）只有 chips / state 两个大项，按新粒度展开，
+    // 别让之前关掉「作者标注」的人升级后突然又全显示出来
+    const legacy = (saved && saved.watch) || {};
+    if (legacy.chips === false) {
+        ['status', 'level', 'freq', 'tags'].forEach(function (k) {
+            saved = saved || {};
+            saved.watch = saved.watch || {};
+            saved.watch[k] = false;
+        });
+    }
+    if (legacy.state === false) {
+        saved = saved || {};
+        saved.watch = saved.watch || {};
+        saved.watch.tier = false;
+        saved.watch.stopTag = false;
+    }
     UI_FIELD_DEFS.forEach(function (def) {
         const view = def[0];
         const bag = {};
@@ -10635,7 +10655,10 @@ const WV_TABLE_COLS = [
     { key: 'works', field: 'works', label: '作品', cls: 'wv-num', sort: 'works', w: '72px' },
     { key: 'dl', field: 'dl', label: '追更下载', cls: 'wv-num', sort: 'dl', w: '84px' },
     { key: 'when', field: 'when', label: '检查', cls: 'wv-when-col', sort: 'next', w: '116px' },
-    { key: 'state', field: 'state', label: '状态', cls: '', sort: '', w: '150px' },
+    // 2026-11-15：档位和「停用 / 全量中」拆成两列 —— 用户要的是能分开关，
+    // 挤在一列里就没法只留档位或只留状态标签
+    { key: 'tier', field: 'tier', label: '档位', cls: '', sort: 'tier', w: '96px' },
+    { key: 'state', field: 'stopTag', label: '状态', cls: '', sort: '', w: '128px' },
     { key: 'ops', field: '', always: true, label: '', cls: 'wv-ops-col', sort: '', w: '190px' },
 ];
 
@@ -10749,8 +10772,10 @@ function wvRenderTable(rowsAll) {
                 works: '<td class="wv-num">' + (r.works || 0) + '</td>',
                 dl: '<td class="wv-num">' + (r.downloads || '—') + '</td>',
                 when: '<td>' + when + '</td>',
-                state: '<td><span title="' + escapeHtml(lastPostTip) + '">' + st + '</span>' +
-                    (stop ? ' ' + stop : '') + bulkTag + extra + '</td>',
+                tier: '<td><span title="' + escapeHtml(lastPostTip) + '">' + st + '</span></td>',
+                state: '<td>' + (stop ? stop
+                    : '<span class="wv-tag ok" title="在追更名单里，按档位正常查新作品"><i class="wv-dot"></i>追更中</span>') +
+                    bulkTag + extra + '</td>',
                 ops: '<td class="wv-ops">' +
                     '<button class="btn btn-mini" data-act="probe" data-uid="' + escapeHtml(r.uid) + '"' +
                         ' title="立刻查一次这位作者（停用的也能查；因扫不到被停用的，查到作品会自动恢复追更）">探测</button>' +
@@ -10785,27 +10810,36 @@ function wvRenderTable(rowsAll) {
         const coverHtml = cover
             ? `<img class="author-cover cm-${state.coverMode}" src="${cover}" loading="lazy" alt="" onerror="coverBroken(this)">`
             : `<div class="author-cover placeholder cm-${state.coverMode}" style="display:flex;align-items:center;justify-content:center;font-size:32px">📱</div>`;
-        // 徽章：账号状态 / 等级 / 频率 / 标签（跟主页作者卡同序：状态→等级→频率→标签）
-        const chips = !uiOn('watch', 'chips') ? '' : [statusTagHtml(r.status), levelTagHtml(r.level),
-                       freqTagHtml(r.freq, r.status),
-                       ...sortTags(r.tags || []).map((t) => `<span class="mini-tag">${escapeHtml(t)}</span>`)]
-            .filter(Boolean).join('');
+        // 徽章：账号状态 / 等级 / 频率 / 标签，四项各自独立开关（2026-11-15 用户要求分开）
+        const chips = [
+            uiOn('watch', 'status') ? statusTagHtml(r.status) : '',
+            uiOn('watch', 'level') ? levelTagHtml(r.level) : '',
+            uiOn('watch', 'freq') ? freqTagHtml(r.freq, r.status) : '',
+            ...(uiOn('watch', 'tags')
+                ? sortTags(r.tags || []).map((t) => `<span class="mini-tag">${escapeHtml(t)}</span>`)
+                : []),
+        ].filter(Boolean).join('');
         // 「N 作品 · 追更 M」「下次 …」两项也各自受开关控制（只留名字的极简模式）
         const nums = [
             uiOn('watch', 'works') ? (r.works || 0) + ' 作品' : '',
             uiOn('watch', 'dl') ? '追更 ' + (r.downloads || 0) : '',
         ].filter(Boolean).join(' · ');
+        // 档位 / 停用标签各算一份，调用方拼就行（开关是分开的，2026-11-15）
+        const tierHtml = uiOn('watch', 'tier') ? wvTierTag(r) : '';
+        const stopHtml = (uiOn('watch', 'stopTag') && stop) ? stop : '';
         return '<div class="author-card wv-citem wv-ccard' + (r.enabled ? '' : ' wv-off') +
             '" data-uid="' + escapeHtml(r.uid) + '" tabindex="0">' +
-            '<span class="watch-badge' + (r.enabled ? '' : ' off') + '" title="' +
-                (r.enabled ? '在追更名单里：发新作品会自动下载'
-                           : '在追更名单里但已停用：不自动查新作品，可以手动探测或重新启用') + '">' +
-                (r.enabled ? '追更' : '已停用') + '</span>' +
+            (uiOn('watch', 'watchBadge')
+                ? '<span class="watch-badge' + (r.enabled ? '' : ' off') + '" title="' +
+                    (r.enabled ? '在追更名单里：发新作品会自动下载'
+                               : '在追更名单里但已停用：不自动查新作品，可以手动探测或重新启用') + '">' +
+                    (r.enabled ? '追更' : '已停用') + '</span>'
+                : '') +
             coverHtml +
             '<div class="author-info">' +
                 '<div class="author-name">' + star + escapeHtml(r.nickname) +
-                    (uiOn('watch', 'state')
-                        ? '<span class="wv-cc-tier">' + wvTierTag(r) + (stop ? stop : '') + '</span>' : '') +
+                    ((tierHtml || stopHtml)
+                        ? '<span class="wv-cc-tier">' + tierHtml + stopHtml + '</span>' : '') +
                     '</div>' +
                 (nums ? '<div class="author-meta" title="本地作品 ' + (r.works || 0) + ' 个，追更下载 ' +
                     (r.downloads || 0) + ' 条">' + nums + '</div>' : '') +

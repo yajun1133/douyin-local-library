@@ -6890,6 +6890,10 @@ body.gallery-open { overflow: hidden; }
 /* 「已停用」用橙色实底：和灰色的「不在库」区分开。2026-11-13 用户反馈
    「名单里根本看不到你说的已停用」—— 灰标签和次要标记同色，混在 700 行里找不到。 */
 .wv-tag.stop { background: #fff1e6; color: #b3500f; box-shadow: inset 0 0 0 1px #f6cfb4; }
+/* 「追更中」：淡绿实底 + 色点（2026-11-15 档位/状态拆列后，状态列需要有个正向值，
+   否则一行里只有空着或橙色标签，看不出「他在正常跑」） */
+.wv-tag.ok { background: #e7f6ee; color: #0f7a4a; }
+.wv-tag.ok .wv-dot { opacity: 1; }
 .wv-tag.stop .wv-dot { opacity: 1; }
 .wv-tag.boil .wv-dot { opacity: 1; }
 .wv-tag.hot .wv-dot { opacity: 1; }

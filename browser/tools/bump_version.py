@@ -21,7 +21,9 @@ WEB = os.path.join(os.path.dirname(HERE), "src", "web")
 INDEX = os.path.join(WEB, "index.html")
 CSS = os.path.join(WEB, "style.css")
 
-PAT = re.compile(r"\d{8}c\d+")
+PAT = re.compile(r"\d{8}[a-z]?\d+")
+# 2026-11-15：以前只认 20261113c178 这种，认不出 app.js?v=20261113f1905，
+# 结果改了前端浏览器还在用旧缓存。现在两种形态都认。
 
 
 def read(p):

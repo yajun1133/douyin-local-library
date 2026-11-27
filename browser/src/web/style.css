@@ -5821,13 +5821,30 @@ button.btn-primary:disabled:hover, button.btn-primary[disabled]:hover {
 .ndp-raw:hover:not(:disabled) { color: var(--primary); border-color: #fbc7d3; }
 .ndp-raw:disabled { opacity: .3; cursor: default; }
 
+/* 翻页 ‹ 位置 ›：跟详情页底部那三块一个意思（2026-11-15 用户要「播放模式相同」） */
+.ndp-nav { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+.ndp-nav .btn-nav {
+    width: 20px; height: 20px; min-width: 0; padding: 0;
+    font-size: 12px; line-height: 1; border-radius: 5px;
+    background: #fff; border: 1px solid #e5e9ef; color: #6b7280;
+}
+.ndp-nav .btn-nav:hover:not(:disabled) { color: var(--primary); border-color: #fbc7d3; }
+.ndp-nav .btn-nav:disabled { opacity: .35; cursor: default; }
+.ndp-nav .ndp-pos { min-width: 38px; text-align: center; }
+/* 「放完怎么办」：详情页那颗按钮的窄版，两个按钮共用 state.playMode */
+.ndp-mode {
+    flex: none; height: 22px; padding: 0 7px;
+    border: 1px solid #e5e9ef; border-radius: 6px;
+    background: #fff; color: #6b7280;
+    font-size: 11px; line-height: 1; cursor: pointer; white-space: nowrap;
+}
+.ndp-mode:hover { color: var(--primary); border-color: #fbc7d3; }
+.ndp-mode.on { color: var(--primary); border-color: #fbc7d3; background: #fff5f7; }
+
 /* 列表里正在播的那张卡：粉框，跟详情页作品墙的 .active 一个意思 */
 .nd-card.active { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(254, 44, 85, .14); }
 
-/* 窄一点就把播放区收一档，别把网格挤没 */
-@media (max-width: 1280px) {
-    .nd-body { grid-template-columns: minmax(0, 1fr) var(--ndp-w, 340px); }
-}
+
 
 /* ============================================================================
    2026-10-31 (c94)：新下载左列表重排 —— 卡片铺满 + 一位作者一行表头
@@ -5969,22 +5986,11 @@ button.btn-primary:disabled:hover, button.btn-primary[disabled]:hover {
    之前右栏宽度按视频比例实时算，换个视频就忽宽忽窄、左边网格跟着重排。
    ========================================================================== */
 
-/* 右栏宽度：默认 420px 固定（换视频不改变尺寸）。
-   用户 2026-10-31 20:48：收起侧边栏后要求「动态调整页面展示效果」——
-   多出来的宽度如果全塞给左边列表、播放区仍是个小方块，右边看着还是空。
-   所以收栏（body.side-collapsed）后播放区跟着加宽一档，窗口很宽时再加一档。
-   ⚠️ 收栏时窗口尺寸没变，媒体查询不触发，必须靠 body 上的类名。 */
+/* 右栏宽度：**永远 420px**（换视频不改变尺寸，收起/展开左侧边栏也不改变）。
+   2026-11-15 用户明确要求：「当我把左边的隐藏时，右边的播放区域大小不要变」——
+   以前收栏后加宽到 500/560（2026-10-31 那版为了填满空白），现在一律取消，
+   只留这一条。宽度定死，换视频/换版面都不跳。 */
 .nd-body { grid-template-columns: minmax(0, 1fr) 420px !important; }
-body.side-collapsed .nd-body { grid-template-columns: minmax(0, 1fr) 500px !important; }
-@media (min-width: 1800px) {
-    body:not(.side-collapsed) .nd-body { grid-template-columns: minmax(0, 1fr) 480px !important; }
-    body.side-collapsed .nd-body { grid-template-columns: minmax(0, 1fr) 560px !important; }
-}
-@media (max-width: 1280px) {
-    /* 窄屏优先保住左边网格，播放区收窄；收栏后才有余量放大 */
-    .nd-body { grid-template-columns: minmax(0, 1fr) 340px !important; }
-    body.side-collapsed .nd-body { grid-template-columns: minmax(0, 1fr) 400px !important; }
-}
 /* 信息区定高：描述一行还是两行都不影响画面高度，换视频画面不跳 */
 .ndp-panel { height: 84px; overflow: hidden; }
 

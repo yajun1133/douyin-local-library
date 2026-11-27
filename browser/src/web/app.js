@@ -2692,11 +2692,13 @@ function onPlayModeEsc(e) {
     if (e.key === 'Escape') closePlayModeMenu();
 }
 
-// 菜单挂在 body 上、fixed 定位：播放器底部那一行是 flex-wrap，overflow 会把它裁掉
-function togglePlayModeMenu(ev) {
+// 菜单挂在 body 上、fixed 定位：播放器底部那一行是 flex-wrap，overflow 会把它裁掉。
+// el：由哪个按钮点开的 —— 详情页有 playModeBtn，新下载页有 ndpPlayModeBtn，
+// 两个按钮共用同一份 state.playMode（2026-11-15）。
+function togglePlayModeMenu(ev, anchorEl) {
     if (ev) ev.stopPropagation();
     if (document.getElementById('playModeMenu')) { closePlayModeMenu(); return; }
-    const btn = document.getElementById('playModeBtn');
+    const btn = anchorEl || document.getElementById('playModeBtn');
     if (!btn) return;
     const r = btn.getBoundingClientRect();
     const el = document.createElement('div');
@@ -2728,6 +2730,7 @@ function setPlayMode(k, ev) {
     try { localStorage.setItem('playMode', k); } catch (e) { /* 隐私模式忽略 */ }
     closePlayModeMenu();
     refreshPlayModeBtn();
+    refreshNdPlayModeBtn();
     showToast('视频放完：' + playModeDef(k).label);
 }
 
@@ -8788,6 +8791,8 @@ function ndPlayReset() {
     ndpSet('ndpName', '—');
     const rawBtn = document.getElementById('ndpRaw');
     if (rawBtn) rawBtn.disabled = true;
+    refreshNdNav();
+    refreshNdPlayModeBtn();     // 打开页面时按钮就要是当前偏好的那个（不是写死的「放完停」）
     document.querySelectorAll('#newBody .nd-card.active').forEach((c) => c.classList.remove('active'));
 }
 
@@ -8828,6 +8833,56 @@ function ndPlayStep(d) {
     const i = ndPlay.index + d;
     if (i < 0 || i >= ndPlay.slides.length) return;
     ndPlay.index = i;
+    ndPlayRender();
+}
+
+// ---------- 播放模式（2026-11-15 用户要求：跟作者详情页保持一致）----------
+// 详情页那四种（放完停 / 下一个 / 重复 / 随机）在 detailState 上实现；这里换成
+// ndPlay.slides 这套列表，规则完全一样，共用 state.playMode（同一个偏好，不各存一份）。
+function ndPlayModeBtnHtml() {
+    const m = playModeDef(state.playMode);
+    return `${m.icon} ${m.short}`;
+}
+
+function refreshNdPlayModeBtn() {
+    const b = document.getElementById('ndpPlayModeBtn');
+    if (!b) return;
+    const m = playModeDef(state.playMode);
+    b.innerHTML = `${m.icon} ${m.short}`;
+    b.classList.toggle('on', state.playMode !== 'stop');
+    b.title = `视频放完之后：${m.label}（${m.hint}）｜点这里切换`;
+}
+
+// <video> 的 ended 不冒泡：在播放区容器上挂捕获阶段的委托，绑一次管所有重建出来的播放器
+function bindNdPlayEnded() {
+    const stage = document.getElementById('ndStage');
+    if (!stage || stage.dataset.endedBound === '1') return;
+    stage.dataset.endedBound = '1';
+    stage.addEventListener('ended', onNdVideoEnded, true);
+}
+
+function onNdVideoEnded(ev) {
+    const v = ev.target;
+    if (!v || v.tagName !== 'VIDEO' || v.loop) return;
+    const mode = state.playMode || 'stop';
+    if (mode === 'stop') return;
+    if (mode === 'repeat') {
+        try { v.currentTime = 0; v.play().catch(() => {}); } catch (e) { /* 忽略 */ }
+        return;
+    }
+    if (mode === 'next') { ndPlayStep(1); return; }
+    if (mode === 'shuffle') { ndPlayRandom(); }
+}
+
+// 随机跳到另一个「确实是视频」的那一条；没有别的视频就退回任意另一条
+function ndPlayRandom() {
+    const list = ndPlay.slides || [];
+    if (list.length < 2) return;
+    const others = list.map((s, i) => i).filter((i) => i !== ndPlay.index);
+    const vids = others.filter((i) => list[i].isVideo);
+    const from = vids.length ? vids : others;
+    if (!from.length) return;
+    ndPlay.index = from[Math.floor(Math.random() * from.length)];
     ndPlayRender();
 }
 
@@ -8911,6 +8966,9 @@ async function ndPlayRender() {
     ndPlay.zoom = false;
     stage.classList.remove('zoomed');
 
+    bindNdPlayEnded();
+    refreshNdPlayModeBtn();
+    refreshNdNav();
     if (s.isVideo) {
         stage.innerHTML = `<video id="ndpVideo" class="ndp-video" controls autoplay playsinline
             src="${mediaUrl(s.rel)}"></video>`;
@@ -8950,6 +9008,14 @@ async function ndPlayTranscode(rel, tk) {
         stage.innerHTML = `<div class="ndp-tip">转码失败${t && t.error ? '：' + escapeHtml(t.error) : ''}<br>
             <span>可以点右下 ↗ 用系统播放器看</span></div>`;
     }
+}
+
+// ‹ › 到两头就变灰：跟详情页 playerNavHtml 的 disabled 规则一致
+function refreshNdNav() {
+    const btns = document.querySelectorAll('#ndpAuthor .btn-nav');
+    if (btns.length < 2) return;
+    btns[0].disabled = ndPlay.index <= 0;
+    btns[1].disabled = ndPlay.index >= (ndPlay.slides || []).length - 1;
 }
 
 function ndPlayOpenRaw() {

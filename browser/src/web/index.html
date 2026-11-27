@@ -566,17 +566,27 @@
                              只有图文作品且张数 > 1 时才显示（ndpStripRender 控制） -->
                         <div class="ndp-strip hidden" id="ndpStrip"></div>
                         <div class="ndp-panel">
-                            <!-- 一行搞定：作者 + 等级/频率/标签 + 第几个 + ›（整行可点进作者页）。
-                                 不放头像、不放左右翻页按钮 —— 翻页用键盘 ← → 或直接点左边卡片 -->
+                            <!-- 一行搞定：作者 + 等级/频率/标签 + ‹ 位置 › + ↗（整行可点进作者页）。
+                                 2026-11-15 用户要求「播放区域要和作者详情页的播放模式相同」：
+                                 所以这里补上详情页那套翻页按钮（‹ ›）和「放完怎么办」的播放模式
+                                 （放完停 / 下一个 / 重复 / 随机），视频放完按同一套规则走。 -->
                             <div class="ndp-who" id="ndpAuthor" onclick="ndPlayGoAuthor()" title="点击进入这位作者的详情页">
                                 <span class="ndp-name" id="ndpName">—</span>
                                 <span class="ndp-meta" id="ndpMeta"></span>
-                                <span class="ndp-pos" id="ndpPos" title="按键盘 ← → 也能翻">—</span>
+                                <span class="ndp-nav">
+                                    <button class="btn btn-nav" onclick="event.stopPropagation();ndPlayStep(-1)"
+                                            title="上一个">‹</button>
+                                    <span class="ndp-pos" id="ndpPos" title="按键盘 ← → 也能翻">—</span>
+                                    <button class="btn btn-nav" onclick="event.stopPropagation();ndPlayStep(1)"
+                                            title="下一个">›</button>
+                                </span>
                                 <span class="ndp-arrow">›</span>
                             </div>
                             <div class="ndp-line2">
                                 <span class="ndp-date" id="ndpDate"></span>
                                 <span class="ndp-desc" id="ndpDesc">还没选作品</span>
+                                <button class="ndp-mode" id="ndpPlayModeBtn" onclick="togglePlayModeMenu(event, this)"
+                                        title="视频放完之后：放完就停">⏹ 放完停</button>
                                 <button class="ndp-raw" id="ndpRaw" onclick="ndPlayOpenRaw()" title="在新标签页打开原文件" disabled>↗</button>
                             </div>
                         </div>

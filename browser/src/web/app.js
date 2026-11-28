@@ -1248,75 +1248,293 @@ function accountDeletePayload(uid) {
     return patch;
 }
 
-// 删除作者：从 user_data 里删掉这条主页 + 自动加入黑名单。
-// 本地已下载的文件**不动**（要删文件去「文件管理」，那是另一套回收站流程）。
-async function deleteAuthor(uid) {
+// ===== 删除作者 =====
+// 一个弹窗问清三件事（2026-11-15 用户要求，替代原来那段 window.confirm 纯文字）：
+//   ① 删主页      —— user_data 里这条记录删掉，列表/搜索/导出都不再出现
+//   ② 删作品+文件夹 —— 整个作者文件夹移入回收站（不是真删，能整批恢复）
+//   ③ 加黑名单    —— 以后抓取/下载都跳过这位博主
+// 默认勾 ① 和 ③（= 老版本的行为），② 要自己点一下：删文件是不可逆操作里最重的一项。
+let delAuthorCtx = null;
+
+function deleteAuthor(uid) {
     if (!uid) return;
     const acc = (state.userData && state.userData.accounts && state.userData.accounts[uid]) || {};
     const cur = (state.currentAuthor && state.currentAuthor.uid === uid) ? state.currentAuthor : {};
-    const name = acc.nickname || cur.nickname || uid;
-    const sec = acc.sec_uid || cur.sec_uid || '';
-    let works = 0;
-    try { works = workStatsOf(cur).work_count || 0; } catch (e) { works = cur.work_count || 0; }
-
-    const msg = '删除作者「' + name + '」？\n\n'
-        + '· 从作者列表里移除（user_data 里这条记录会被删掉）\n'
-        + '· 自动加入黑名单（以后抓取/下载都会跳过这位博主）\n'
-        + (works ? ('· 本地已有的 ' + works + ' 个作品文件不会被删除\n') : '')
-        + '\n确定删除吗？';
-    if (!confirm(msg)) return;
-
-    // ① 先加黑名单：这一步失败就整体中止，避免「主页删了、却没进黑名单」
-    try {
-        const rb = await fetch('/api/blacklist', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'add', sec_uid: sec, uid: uid, nickname: name, reason: '删除作者' })
+    const det = (detailState.author && String(detailState.author.uid) === String(uid))
+        ? detailState.author : cur;
+    const name = acc.nickname || det.nickname || cur.nickname || uid;
+    const sec = acc.sec_uid || det.sec_uid || cur.sec_uid || '';
+    const worksArr = (det && det.works) || [];
+    let works = worksArr.length;
+    if (!works) {
+        try { works = workStatsOf(det).work_count || 0; } catch (e) { works = det.work_count || 0; }
+    }
+    let files = 0;
+    let size = 0;
+    worksArr.forEach((w) => {
+        ((w && w.files) || []).forEach((f) => {
+            files += 1;
+            size += Number((f && f.size) || 0) || 0;
         });
-        const db = await rb.json().catch(() => ({}));
-        if (!rb.ok || !db.ok) {
-            showToast('加入黑名单失败：' + (db.error || ('HTTP ' + rb.status)) + '（未删除）');
+    });
+    if (!files) files = Number(det.download_count || 0) || 0;   // 索引里没文件清单时退回下载记录数
+    delAuthorCtx = {
+        uid: String(uid), name: name, sec: sec, works: works, files: files, size: size,
+        folder: det.folder_rel || det.folder || '',
+    };
+    renderDelAuthorDialog();
+}
+
+function delAuthorClose() {
+    const m = document.getElementById('delAuthorMask');
+    if (m) m.remove();
+    document.removeEventListener('keydown', delAuthorKey);
+}
+
+function delAuthorKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); delAuthorClose(); }
+}
+
+function delAuthorChecked(id) {
+    const el = document.getElementById(id);
+    return !!(el && el.checked);
+}
+
+function renderDelAuthorDialog() {
+    const p = delAuthorCtx;
+    if (!p) return;
+    delAuthorClose();
+    const hasFiles = p.works > 0 || p.files > 0;
+    const meta = [];
+    if (p.works) meta.push(p.works + ' 个作品');
+    if (p.files) meta.push(p.files + ' 个文件');
+    if (p.size) meta.push(fmtBytes(p.size));
+
+    const mask = document.createElement('div');
+    mask.id = 'delAuthorMask';
+    mask.className = 'da-mask';
+    mask.innerHTML = `
+        <div class="da-box" role="dialog" aria-modal="true" aria-labelledby="daTitle">
+            <div class="da-head">
+                <span class="da-ico" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
+                         stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M4.6 6.6h14.8"/>
+                        <path d="M9.4 6.6V4.9c0-.6.5-1.1 1.1-1.1h3c.6 0 1.1.5 1.1 1.1v1.7"/>
+                        <path d="M6.6 6.6l.8 12.1c0 .7.6 1.3 1.3 1.3h6.6c.7 0 1.3-.6 1.3-1.3l.8-12.1"/>
+                        <path d="M10.2 10.2v6.2M13.8 10.2v6.2"/>
+                    </svg>
+                </span>
+                <div class="da-head-txt">
+                    <div class="da-title" id="daTitle">删除作者「${escapeHtml(p.name)}」</div>
+                    <div class="da-sub">${meta.length ? escapeHtml(meta.join(' · ')) : '本地还没有下载过这位作者的作品'}</div>
+                </div>
+                <button class="da-x" type="button" title="关闭" aria-label="关闭">×</button>
+            </div>
+            <div class="da-body">
+                <div class="da-lead">要一起处理哪些？可以只勾其中几项。</div>
+                <label class="da-opt on" data-key="home">
+                    <input type="checkbox" id="daHome" checked>
+                    <span class="da-opt-txt">
+                        <span class="da-opt-t">删除这个账号的主页</span>
+                        <span class="da-opt-d">从作者列表里移除（user_data 里这条记录会被删掉），列表 / 搜索 / 导出都不再出现</span>
+                    </span>
+                </label>
+                <label class="da-opt${hasFiles ? '' : ' is-off'}" data-key="files">
+                    <input type="checkbox" id="daFiles"${hasFiles ? '' : ' disabled'}>
+                    <span class="da-opt-txt">
+                        <span class="da-opt-t">删除其所有作品及文件夹<i class="da-tag">可恢复</i></span>
+                        <span class="da-opt-d">${hasFiles
+                            ? '整个作者文件夹搬进回收站，磁盘立刻腾出空间；后悔了去「文件管理 → 回收站」整批恢复'
+                            : '本地没有作品文件，这一项不用勾'}</span>
+                    </span>
+                </label>
+                <label class="da-opt on" data-key="block">
+                    <input type="checkbox" id="daBlock" checked>
+                    <span class="da-opt-txt">
+                        <span class="da-opt-t">加入黑名单</span>
+                        <span class="da-opt-d">以后抓取 / 下载都跳过这位博主，重新扫描也不会把他放回列表</span>
+                    </span>
+                </label>
+                <div class="da-warn hidden" id="daWarn"></div>
+            </div>
+            <div class="da-foot">
+                <button class="btn da-cancel" type="button">取消</button>
+                <button class="btn btn-danger da-ok" type="button">删除</button>
+            </div>
+        </div>`;
+    document.body.appendChild(mask);
+
+    mask.addEventListener('click', (e) => { if (e.target === mask) delAuthorClose(); });
+    document.addEventListener('keydown', delAuthorKey);
+    mask.querySelector('.da-x').addEventListener('click', delAuthorClose);
+    mask.querySelector('.da-cancel').addEventListener('click', delAuthorClose);
+    mask.querySelector('.da-ok').addEventListener('click', delAuthorConfirm);
+    mask.querySelectorAll('.da-opt input').forEach((inp) => {
+        inp.addEventListener('change', () => {
+            const lab = inp.closest('.da-opt');
+            if (lab) lab.classList.toggle('on', !!inp.checked);
+            refreshDelAuthorWarn();
+        });
+    });
+    refreshDelAuthorWarn();
+}
+
+// 勾选组合的即时提示 + 主按钮文案：让「只加黑名单」「删了作品却没进黑名单」这些
+// 半吊子组合在点下去之前就能看见后果。
+function refreshDelAuthorWarn() {
+    const p = delAuthorCtx;
+    if (!p) return;
+    const home = delAuthorChecked('daHome');
+    const files = delAuthorChecked('daFiles');
+    const block = delAuthorChecked('daBlock');
+    const warn = document.getElementById('daWarn');
+    const ok = document.querySelector('#delAuthorMask .da-ok');
+    let msg = '';
+    if (!home && !files && !block) {
+        msg = '三项都没勾，没有要执行的动作。';
+    } else if (files && !block) {
+        msg = '没勾「加入黑名单」：作品删掉后，下次抓取 / 下载可能又把它们下回来。';
+    } else if (files && !home) {
+        msg = '主页标注会保留，但文件夹删掉后本地已经没有这个人的作品，重扫后列表里可能就看不到他了。';
+    } else if (!home && !files) {
+        msg = '只加黑名单：主页和本地作品都原样留着，只是不再抓取 / 下载。';
+    }
+    if (warn) {
+        warn.textContent = msg;
+        warn.classList.toggle('hidden', !msg);
+    }
+    if (ok) {
+        ok.disabled = !(home || files || block);
+        // 只勾黑名单时按钮改成「加入黑名单」，避免让人以为要删东西；
+        // 一项都没勾时仍是「删除」（置灰），文案不跟着瞎变
+        ok.textContent = (!home && !files && block) ? '加入黑名单' : '删除';
+    }
+}
+
+function delAuthorResetBtns() {
+    const ok = document.querySelector('#delAuthorMask .da-ok');
+    const cancel = document.querySelector('#delAuthorMask .da-cancel');
+    if (ok) { ok.disabled = false; ok.textContent = '删除'; }
+    if (cancel) cancel.disabled = false;
+    refreshDelAuthorWarn();
+}
+
+async function delAuthorConfirm() {
+    const p = delAuthorCtx;
+    if (!p) return;
+    const home = delAuthorChecked('daHome');
+    const delFiles = delAuthorChecked('daFiles');
+    const block = delAuthorChecked('daBlock');
+    if (!home && !delFiles && !block) return;
+    const ok = document.querySelector('#delAuthorMask .da-ok');
+    const cancel = document.querySelector('#delAuthorMask .da-cancel');
+    if (ok) { ok.disabled = true; ok.textContent = '处理中…'; }
+    if (cancel) cancel.disabled = true;
+
+    const notes = [];
+    const failTail = () => (block ? '（已加入黑名单，可到黑名单页核对）' : '') + (delFiles ? '（作品已移入回收站）' : '');
+
+    // ① 黑名单先做：这一步失败就整体中止，避免「主页删了、却没进黑名单」
+    if (block) {
+        try {
+            const rb = await fetch('/api/blacklist', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'add', sec_uid: p.sec, uid: p.uid, nickname: p.name, reason: '删除作者' })
+            });
+            const db = await rb.json().catch(() => ({}));
+            if (!rb.ok || !db.ok) {
+                showToast('加入黑名单失败：' + (db.error || ('HTTP ' + rb.status)) + '（未删除）');
+                delAuthorResetBtns();
+                return;
+            }
+            notes.push('已加入黑名单');
+        } catch (e) {
+            showToast('加入黑名单失败：' + (e && e.message || e) + '（未删除）');
+            delAuthorResetBtns();
             return;
         }
-    } catch (e) {
-        showToast('加入黑名单失败：' + (e && e.message || e) + '（未删除）');
-        return;
     }
 
-    // ② 再删主页条目（null = 整条删掉）
-    try {
-        const rs = await fetch('/api/save', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ accounts: accountDeletePayload(uid) })
-        });
-        const ds = await rs.json().catch(() => ({}));
-        if (!rs.ok || !ds.ok) {
-            refreshBlacklistCount();
-            showToast('主页删除失败：' + (ds.error || ('HTTP ' + rs.status)) + '（已加入黑名单，可到黑名单页手动核对）');
+    // ② 作品 + 文件夹：整夹移入回收站
+    let delStat = null;
+    if (delFiles) {
+        if (ok) ok.textContent = '移入回收站中…';
+        try {
+            const rf = await fetch('/api/author/delete_files', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ uid: p.uid })
+            });
+            const df = await rf.json().catch(() => ({}));
+            if (!rf.ok || !df.ok) {
+                try { refreshBlacklistCount(); } catch (e2) { /* ignore */ }
+                showToast('作品删除失败：' + (df.error || ('HTTP ' + rf.status)) + failTail() + '（主页未删除）');
+                delAuthorResetBtns();
+                return;
+            }
+            delStat = df;
+            notes.push('作品已移入回收站（' + (df.works || 0) + ' 个作品 / ' + (df.files || 0) + ' 个文件'
+                + (df.freed ? '，' + fmtBytes(df.freed) : '') + '）');
+            if (df.warning) setTimeout(() => showToast(df.warning), 2600);
+        } catch (e) {
+            try { refreshBlacklistCount(); } catch (e2) { /* ignore */ }
+            showToast('作品删除失败：' + (e && e.message || e) + failTail() + '（主页未删除）');
+            delAuthorResetBtns();
             return;
         }
-    } catch (e) {
-        refreshBlacklistCount();
-        showToast('主页删除失败：' + (e && e.message || e) + '（已加入黑名单）');
-        return;
     }
 
-    // ③ 本地状态清理 + 回列表刷新
+    // ③ 删主页条目（null = 整条删掉）
+    if (home) {
+        if (ok) ok.textContent = '删除主页中…';
+        try {
+            const rs = await fetch('/api/save', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ accounts: accountDeletePayload(p.uid) })
+            });
+            const ds = await rs.json().catch(() => ({}));
+            if (!rs.ok || !ds.ok) {
+                try { refreshBlacklistCount(); } catch (e2) { /* ignore */ }
+                showToast('主页删除失败：' + (ds.error || ('HTTP ' + rs.status)) + failTail());
+                delAuthorResetBtns();
+                return;
+            }
+            notes.push('主页已删除');
+        } catch (e) {
+            try { refreshBlacklistCount(); } catch (e2) { /* ignore */ }
+            showToast('主页删除失败：' + (e && e.message || e) + failTail());
+            delAuthorResetBtns();
+            return;
+        }
+    }
+
+    // ④ 本地状态清理 + 回列表刷新
     try {
-        if (state.userData && state.userData.accounts) delete state.userData.accounts[uid];
+        if (state.userData && state.userData.accounts) delete state.userData.accounts[p.uid];
     } catch (e) { /* ignore */ }
     // 地址栏里可能还挂着 #author=<uid>，不清掉的话刷新会去找一个已经不存在的作者
     try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+    delAuthorClose();
     try { backToList(); } catch (e) { /* ignore */ }
     try { await loadAuthors(true); } catch (e) { /* ignore */ }
     try { refreshBlacklistCount(); } catch (e) { /* ignore */ }
-    // ④ 顺手退出追更名单：人都不在库里了，留着只会让守护进程每小时白查一次
-    try {
-        await fetch('/api/watch', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'remove', uids: [String(uid)] })
-        });
-    } catch (e) { /* 名单没清掉也不影响删除本身 */ }
-    showToast('已删除作者「' + name + '」，并加入黑名单');
+    // ⑤ 不再追更：人都不在库里了（只在勾了「删主页 / 加黑名单」时退出；
+    //    只删作品时主页还在，留着追更没坏处）
+    if (home || block) {
+        try {
+            await fetch('/api/watch', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'remove', uids: [String(p.uid)] })
+            });
+        } catch (e) { /* 名单没清掉也不影响删除本身 */ }
+    }
+    if (delStat && filesState && filesState.loaded) {
+        try { refreshFilesView(); } catch (e) { /* ignore */ }
+    }
+    showToast('「' + p.name + '」：' + notes.join('；'));
+    if (delStat && (delStat.files || 0) > 0) {
+        setTimeout(() => showToast('作品在「文件管理 → 回收站」里可以整批恢复'), 2600);
+    }
 }
 
 function closeDetail() {
@@ -1853,7 +2071,7 @@ function renderDetailTop() {
                     </svg>
                 </button>
                 <button class="btn ico-btn del-author-btn" onclick="deleteAuthor('${a.uid}')"
-                        title="删除这位作者：从作者列表移除，并自动加入黑名单（本地已下载的文件不会删）"
+                        title="删除这位作者：可选「删主页 / 删所有作品及文件夹（移入回收站，可恢复）/ 加入黑名单」"
                         aria-label="删除作者">
                     <svg class="ico" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" focusable="false">
                         <path d="M4.6 6.6h14.8"/>
@@ -9403,7 +9621,8 @@ function recycleSectionHtml() {
             <div class="fm-main" onclick="toggleRecycleBatch('${escapeHtml(b.id)}')" title="点开看看这一批里有哪些作品">
                 <div class="fm-name">
                     <span class="rb-chev${open ? ' open' : ''}">›</span>
-                    ${escapeHtml(b.nickname || b.uid)}${b.exists ? '' : ' <span class="fm-note">文件已不在磁盘上</span>'}
+                    ${escapeHtml(b.nickname || b.uid)}${b.kind === 'author_folder'
+                        ? ' <span class="rb-tag" title="删除作者时勾了「删除其所有作品及文件夹」，整个作者文件夹一起搬进回收站">整夹</span>' : ''}${b.exists ? '' : ' <span class="fm-note">文件已不在磁盘上</span>'}
                 </div>
                 <div class="fm-cur">${escapeHtml(b.time)} · ${b.works} 个作品 / ${b.files} 个文件 · ${fmtBytes(b.size)}</div>
             </div>
@@ -9490,7 +9709,12 @@ async function restoreRecycleBatch(id) {
             body: JSON.stringify({ id: id }),
         }).then((x) => x.json());
         if (!r.ok) { showToast(r.error || '恢复失败'); return; }
-        showToast('已恢复 ' + r.works + ' 个作品、' + r.files + ' 个文件');
+        if (r.kind === 'author_folder') {
+            // 整夹恢复：账号和作品交给自动重扫重建，不用手工点重扫
+            showToast('已恢复整个作者文件夹（' + r.files + ' 个文件），几秒后自动重扫会重新出现在列表里');
+        } else {
+            showToast('已恢复 ' + r.works + ' 个作品、' + r.files + ' 个文件');
+        }
         await refreshFilesView();
     } catch (e) {
         showToast('恢复失败：' + e.message);

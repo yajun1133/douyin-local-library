@@ -6150,6 +6150,100 @@ button.btn-primary:disabled:hover, button.btn-primary[disabled]:hover {
 .del-author-btn:hover { color: #e5484d; border-color: #f3c2c3; background: #fff5f5; }
 .del-author-btn .ico path { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
 
+/* ===== 删除作者：三选项确认弹窗（2026-11-15） =====
+   替代原来那段 window.confirm 纯文字。① 删主页 ② 删所有作品及文件夹 ③ 加黑名单，
+   三项各自独立、可任意组合；② 默认不勾（删文件最重，必须自己点一下）。 */
+.da-mask {
+    position: fixed; inset: 0; z-index: 12000;
+    background: rgba(17, 24, 39, .42);
+    -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+    animation: da-fade .12s ease-out;
+}
+.da-box {
+    width: 472px; max-width: 100%; max-height: calc(100vh - 40px);
+    display: flex; flex-direction: column;
+    background: #fff; border-radius: 16px; overflow: hidden;
+    box-shadow: 0 28px 70px rgba(15, 23, 42, .26), 0 2px 8px rgba(15, 23, 42, .08);
+    animation: da-pop .16s cubic-bezier(.2, .9, .3, 1);
+    font-size: 13px; color: #1b2028; text-align: left;
+}
+@keyframes da-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes da-pop {
+    from { opacity: 0; transform: translateY(6px) scale(.985); }
+    to { opacity: 1; transform: none; }
+}
+.da-head { display: flex; align-items: flex-start; gap: 12px; padding: 20px 22px 12px; }
+.da-ico {
+    flex: none; width: 38px; height: 38px; border-radius: 11px;
+    display: flex; align-items: center; justify-content: center;
+    color: #e5484d; background: #fff1f2; border: 1px solid #ffe1e3;
+}
+.da-head-txt { flex: 1; min-width: 0; }
+.da-title { font-size: 15.5px; font-weight: 700; line-height: 1.35; word-break: break-all; }
+.da-sub { margin-top: 4px; font-size: 12px; color: #8a919c; line-height: 1.5; }
+.da-x {
+    flex: none; width: 26px; height: 26px; margin: -2px -4px 0 0;
+    border: none; background: transparent; cursor: pointer; border-radius: 8px;
+    font-size: 19px; line-height: 1; color: #9aa1ac;
+}
+.da-x:hover { color: #4b5563; background: #f3f4f6; }
+
+.da-body { padding: 4px 22px 0; overflow-y: auto; }
+.da-lead { font-size: 12px; color: #9aa1ac; margin: 0 0 9px 2px; }
+.da-opt {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 11px 12px; margin-bottom: 8px;
+    border: 1px solid #eaedf2; border-radius: 12px; background: #fff;
+    cursor: pointer;
+    transition: border-color .12s ease, background .12s ease, box-shadow .12s ease;
+}
+.da-opt:hover { border-color: #d9dee7; background: #fbfcfd; }
+.da-opt.on { border-color: #ffc9d3; background: #fff8f9; }
+.da-opt.is-off { cursor: default; opacity: .6; }
+.da-opt.is-off:hover { border-color: #eaedf2; background: #fff; }
+.da-opt input {
+    flex: none; margin: 2px 0 0; width: 15px; height: 15px;
+    accent-color: #fe2c55; cursor: pointer;
+}
+.da-opt input:disabled { cursor: not-allowed; }
+.da-opt-txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.da-opt-t { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; color: #23282f; }
+.da-tag {
+    font-style: normal; font-size: 10.5px; font-weight: 600; line-height: 1;
+    padding: 3px 6px; border-radius: 6px;
+    color: #0f8a5f; background: #e9f9f1; border: 1px solid #c8efdc;
+}
+.da-opt-d { font-size: 12px; color: #8a919c; line-height: 1.6; }
+.da-opt.on .da-opt-d { color: #79818d; }
+.da-warn {
+    margin-top: 2px; padding: 8px 10px; border-radius: 9px;
+    font-size: 12px; line-height: 1.6; color: #a4560c;
+    background: #fff8ed; border: 1px solid #ffe4c2;
+}
+.da-warn.hidden { display: none; }
+
+.da-foot {
+    display: flex; justify-content: flex-end; gap: 8px;
+    padding: 14px 22px 18px; margin-top: 12px;
+    border-top: 1px solid #f1f3f6;
+}
+.da-foot .btn { min-width: 78px; }
+.btn.btn-danger {
+    color: #fff; border-color: #e5484d;
+    background: linear-gradient(135deg, #f0555a, #e5484d);
+    box-shadow: 0 5px 14px rgba(229, 72, 77, .2);
+}
+.btn.btn-danger:hover {
+    color: #fff; border-color: #c9343a; background: #d93f44;
+    box-shadow: 0 7px 18px rgba(229, 72, 77, .26);
+}
+.btn.btn-danger:disabled, .btn.btn-danger[disabled] {
+    background: #e5e8ee; border-color: #e5e8ee; color: #a4abb6;
+    box-shadow: none; cursor: not-allowed;
+}
+
 /* ===== c114：详情页「按时间段选作品」 ===== */
 /* 按钮：和多选删除同一排，视觉上比「移入回收站」轻一档 */
 .sel-date {
@@ -6210,6 +6304,13 @@ button.btn-primary:disabled:hover, button.btn-primary[disabled]:hover {
     transform-origin: 50% 50%;
 }
 .rb-chev.open { transform: rotate(90deg); }
+/* 「整夹」标记：这一批是删作者时整个文件夹一起搬进来的（不是逐条删作品） */
+.rb-tag {
+    display: inline-block; margin-left: 4px; padding: 1px 5px;
+    font-size: 10.5px; font-weight: 600; line-height: 1.5;
+    color: #0f8a5f; background: #e9f9f1; border: 1px solid #c8efdc; border-radius: 5px;
+    vertical-align: 1px;
+}
 .rb-sub {
     flex: 0 0 100%;
     margin: 6px 0 2px;

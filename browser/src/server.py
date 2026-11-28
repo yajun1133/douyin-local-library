@@ -966,6 +966,169 @@ def _works_delete_inner(uid, idxs, permanent=False):
             "videos": v_del, "images": i_del}
 
 
+def _author_delete_files(uid):
+    """把一位作者的**所有作品 + 整个作者文件夹**移入回收站。
+
+    和「删作品」（`_works_delete`）的区别：那边按作品逐个搬文件，一位 2000 条作品的作者
+    就是 2000 次跨盘复制，既慢又会撞上「一次删超过 50 个文件」的保护。这里**整夹
+    `shutil.move` 一次**：同盘是改名（瞬时），跨盘是一次顺序复制 —— 文件一个不少，
+    顺序也由系统决定，比逐个搬快得多。
+
+    批次记录里带 `kind="author_folder"`：
+      · 恢复（`_recycle_restore`）→ 文件按 rel 搬回原位即可，**不插索引**，
+        账号与作品由自动重扫（ReadDirectoryChangesW 5 秒内触发）重建；
+      · 彻底删除（`_recycle_purge`）→ rmtree 那个批次目录，原逻辑不用改。
+
+    删完还会把这个账号从 `data.json` 里摘掉并把内存索引对齐，页面立刻看不到他
+    （不等重扫）。用户标注（user_data）**不在这里动**：要不要删主页是前端另一步。
+    """
+    uid = str(uid or "").strip()
+    if not uid:
+        return {"ok": False, "error": "缺少 uid"}
+
+    # ---------- ① 持锁只读：作者、文件夹名、作品快照 ----------
+    with _CACHE_LOCK:
+        data = CACHE.get("data")
+        if not isinstance(data, dict):
+            return {"ok": False, "error": "索引未载入，请先点「⟳ 重新扫描」"}
+        acc = (data.get("accounts") or {}).get(uid)
+        if not isinstance(acc, dict):
+            return {"ok": False, "error": "找不到这个账号"}
+        folder = (acc.get("folder_rel") or acc.get("folder") or "").replace("\\", "/").strip("/")
+        nickname = acc.get("nickname") or ""
+        works_snapshot = json.loads(json.dumps(acc.get("works") or [], ensure_ascii=False))
+
+    # 护栏：文件夹必须**正好**是 SCAN_ROOT 下一层，绝不允许拼出别的路径
+    if not folder or "/" in folder or ".." in folder:
+        return {"ok": False, "error": "作者文件夹路径异常：%r" % folder}
+    root = os.path.join(SCAN_ROOT, folder)
+    if os.path.normpath(os.path.dirname(os.path.normpath(root))) != os.path.normpath(SCAN_ROOT):
+        return {"ok": False, "error": "作者文件夹不在扫描根目录下：%s" % folder}
+
+    # ---------- ② 走一遍文件夹，把要搬的文件全部登记（含非作品文件，恢复时一个不漏） ----------
+    items = []
+    total = 0
+    has_folder = os.path.isdir(root)
+    if has_folder:
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for fn in filenames:
+                full = os.path.join(dirpath, fn)
+                rel = os.path.relpath(full, SCAN_ROOT).replace("\\", "/")
+                try:
+                    sz = os.path.getsize(full)
+                except OSError:
+                    sz = 0
+                items.append({"rel": rel, "rec": rel, "size": sz})
+                total += sz
+
+    # ---------- ③ 锁外整夹搬进回收站（可能很慢：跨盘是真复制） ----------
+    batch_id = ""
+    dst = ""
+    if items:
+        import uuid
+        batch_id = (time.strftime("%Y%m%d-%H%M%S") + "-" + (uid[-6:] or "0")
+                    + "-" + uuid.uuid4().hex[:4])
+        base = os.path.join(RECYCLE_DIR, batch_id)
+        dst = os.path.join(base, folder)
+        try:
+            os.makedirs(base, exist_ok=True)
+            shutil.move(root, dst)
+        except OSError as e:
+            # 跨盘复制到一半失败：源目录还在（shutil.move 失败不会删源），把半成品清掉
+            try:
+                if dst and os.path.isdir(dst):
+                    shutil.rmtree(dst, ignore_errors=True)
+            except OSError:
+                pass
+            if batch_id:
+                _recycle_drop_empty(batch_id)
+            return {"ok": False, "error": "文件夹搬入回收站失败：%s" % e}
+
+        rec = _recycle_load()
+        rec["batches"].insert(0, {
+            "id": batch_id,
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "uid": uid,
+            "nickname": nickname,
+            "kind": "author_folder",
+            "folder": folder,
+            "works": works_snapshot,
+            "idx": [],
+            "items": items,
+            "size": total,
+        })
+        if not _recycle_save(rec):
+            # 记录写不进去 = 这批将来无法从界面恢复 → 整夹搬回原位，一个文件都不删
+            try:
+                shutil.move(dst, root)
+            except OSError as e2:
+                print("[delete-author] 回滚失败，文件还在回收站 %s: %s" % (batch_id, e2), flush=True)
+            _recycle_drop_empty(batch_id)
+            return {"ok": False,
+                    "error": "回收站记录写入失败，本次删除已撤销（文件夹已搬回原位）"}
+
+    # ---------- ④ 持锁把账号从索引里摘掉 ----------
+    write_err = ""
+    with _CACHE_LOCK:
+        data = CACHE.get("data")
+        accounts = data.get("accounts") if isinstance(data, dict) else None
+        if isinstance(accounts, dict) and uid in accounts:
+            accounts.pop(uid, None)
+            try:
+                tmp = DATA_JSON + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as fp:
+                    json.dump(_index_only(data), fp, ensure_ascii=False)
+                os.replace(tmp, DATA_JSON)
+            except OSError as e:
+                write_err = str(e)
+
+    # 内存索引跟着摘（列表 / 详情的 accounts / 合成账号名单），不然页面要等下一次重扫才变
+    try:
+        if isinstance(CACHE.get("accounts"), dict):
+            CACHE["accounts"].pop(uid, None)
+        if isinstance(CACHE.get("list_index"), dict):
+            CACHE["list_index"].pop(uid, None)
+        if isinstance(CACHE.get("list"), list):
+            CACHE["list"] = [x for x in CACHE["list"] if str(x.get("uid")) != uid]
+        if isinstance(CACHE.get("data_uids"), set):
+            CACHE["data_uids"].discard(uid)
+        if isinstance(CACHE.get("synthetic_uids"), list) and uid in CACHE["synthetic_uids"]:
+            CACHE["synthetic_uids"].remove(uid)
+        CACHE["mtime"] = os.path.getmtime(DATA_JSON)
+        CACHE["data_size"] = os.path.getsize(DATA_JSON)
+    except OSError:
+        pass
+
+    # 留痕：整夹删除也写一条，事后能查「什么时候把谁整个删了」
+    try:
+        log_path = os.path.join(os.path.dirname(DATA_JSON), "删除记录.jsonl")
+        with open(log_path, "a", encoding="utf-8") as fp:
+            fp.write(json.dumps({
+                "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "uid": uid,
+                "nickname": nickname,
+                "mode": "recycle",
+                "kind": "author_folder",
+                "batch": batch_id,
+                "folder": folder,
+                "works": len(works_snapshot),
+                "files": len(items),
+                "size": total,
+            }, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+    print("[delete-author] uid=%s works=%d files=%d freed=%.1fMB batch=%s"
+          % (uid, len(works_snapshot), len(items), total / 1048576.0, batch_id or "-"), flush=True)
+    res = {"ok": True, "works": len(works_snapshot), "files": len(items),
+           "freed": total, "batch": batch_id, "folder": folder,
+           "has_folder": has_folder, "mode": "recycle"}
+    if write_err:
+        res["warning"] = ("文件已移入回收站，但索引写盘失败（%s）。"
+                          "点顶栏「⟳ 重新扫描」可重建索引。" % write_err)
+    return res
+
+
 def _recycle_list():
     """回收站里的批次概览（不含作品正文，只给数量和体积）。"""
     d = _recycle_load()
@@ -979,6 +1142,9 @@ def _recycle_list():
             "time": b.get("time") or "",
             "uid": b.get("uid") or "",
             "nickname": b.get("nickname") or "",
+            # author_folder = 整位作者的文件夹一起删的（删除作者时勾了「作品及文件夹」）
+            "kind": b.get("kind") or "",
+            "folder": b.get("folder") or "",
             "works": len(b.get("works") or []),
             "files": len(b.get("items") or []),
             "size": size,
@@ -1034,6 +1200,8 @@ def _recycle_detail(batch_id):
         "time": b.get("time") or "",
         "uid": b.get("uid") or "",
         "nickname": b.get("nickname") or "",
+        "kind": b.get("kind") or "",
+        "folder": b.get("folder") or "",
         "works": works,
         "count": len(works),
         "size": int(b.get("size") or 0),
@@ -1080,6 +1248,20 @@ def _recycle_restore(batch_id):
             restored += 1
         except OSError as e:
             failed.append({"rel": rel, "error": str(e)})
+
+    # 整夹删的批次（删除作者时勾了「作品及文件夹」）：文件按 rel 搬回原位就够了，
+    # 账号和作品**不在索引里插**——文件夹一出现，后台增量扫描会在几秒内把它扫回来
+    # （ReadDirectoryChangesW 事件驱动）。黑名单仍在的话要把人从黑名单移除才会重新出现。
+    if b.get("kind") == "author_folder":
+        d["batches"] = [x for x in (d.get("batches") or []) if x.get("id") != batch_id]
+        saved = _recycle_save(d)
+        _recycle_drop_empty(batch_id)
+        res = {"ok": True, "works": len(b.get("works") or []), "files": restored,
+               "failed": failed, "kind": "author_folder", "need_rescan": True,
+               "folder": b.get("folder") or ""}
+        if not saved:
+            res["warning"] = "回收站记录写入失败，这一批可能仍显示在列表里（文件已搬回原位）"
+        return res
 
     with _CACHE_LOCK:
         data = CACHE.get("data")
@@ -6168,6 +6350,13 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_json_body()
             self._send_json(_works_delete(body.get("uid"), body.get("idxs"),
                                           bool(body.get("permanent"))))
+            return
+
+        if path == "/api/author/delete_files":
+            # 删除作者时的「连所有作品和文件夹一起删」：{uid}
+            # 整夹移入回收站（不是真删），「文件管理 → 回收站」里能整批恢复。
+            body = self._read_json_body()
+            self._send_json(_author_delete_files(body.get("uid")))
             return
 
         if path == "/api/recycle/list":

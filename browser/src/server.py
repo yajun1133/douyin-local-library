@@ -3230,6 +3230,30 @@ def _watch_alive(pid):
         return False
 
 
+def _probe_at_of(rec, gap):
+    """停用作者下一次自动回探的时间戳（0 = 没安排，或刚点了「探测」等马上查）。
+
+    「停用回探间隔」是设置项，随时会变，所以这里**每次按当前间隔现算** ts + gap，
+    不能直接读状态里存的 next_probe —— 那是写记录那一刻的快照（ts + 当时的天数），
+    改了设置它不会跟着动，界面就一直显示「6.8 天后探」
+    （2026-11-15 用户报：间隔已经改成 1 天了，这里还是 6 天多）。
+    显式的 0 表示刚有人手动点了「探测」，原样返回 0。
+    """
+    if not isinstance(rec, dict):
+        return 0.0
+    npv = rec.get("next_probe")
+    try:
+        npv = None if npv is None else float(npv)
+    except (TypeError, ValueError):
+        npv = None
+    if npv is not None and npv <= 0:
+        return 0.0
+    ts = float(rec.get("ts") or 0)
+    if ts > 0:
+        return ts + float(gap or 0)
+    return float(npv or 0)
+
+
 def _watch_status():
     watch = WC.load_watch()
     state = WC.load_state()
@@ -3237,6 +3261,8 @@ def _watch_status():
     pid = _watch_pid()
     running = bool(hb) and (time.time() - hb) < WATCH_HEARTBEAT_LIMIT and _watch_alive(pid)
     cfg = watch["settings"]
+    # 停用回探的间隔（秒）：下面两处「下次探测」都按它现算
+    _probe_gap = float(cfg.get("no_api_probe_days") or 7) * 86400
     if not CACHE.get("accounts"):
         # 索引还没建（比如刚启动就点进追更页）：补一次，不然「作品数」全是 0
         try:
@@ -3284,7 +3310,7 @@ def _watch_status():
             "no_api": bool(rec),
             # 下次自动回探时间（停用行显示「几天后探测」）、已连空几次、
             # 有没有人手动点了「探测」还没被消费
-            "probe_at": float(rec.get("next_probe") or 0),
+            "probe_at": _probe_at_of(rec, _probe_gap),
             "rounds": int(rec.get("rounds") or 0),
             "probe_now": bool(a.get("probe_now")),
             # 正在「首次全量补齐」：界面上标一颗「全量中」，用户就知道这人为什么
@@ -3353,7 +3379,7 @@ def _watch_status():
             "rounds": int(rec.get("rounds") or 0),
             "ts": float(rec.get("ts") or 0),
             "reason": rec.get("reason") or "",
-            "next_probe": float(rec.get("next_probe") or 0),
+            "next_probe": _probe_at_of(rec, _probe_gap),
         })
     no_api.sort(key=lambda r: -r["ts"])
 

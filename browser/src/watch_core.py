@@ -2924,11 +2924,19 @@ def which_authors_due(watch, state, now=None):
                 continue
             if not rec:
                 continue
-            # next_probe 缺（老状态，或升级前就停用的）就按 ts + 间隔算；
-            # 显式的 0 表示「马上探」，不能用 or 兜底成一周后
+            # 间隔一律按**当前设置**现算（ts + probe_gap），不用状态里存下的
+            # next_probe —— 那是写记录那一刻的快照（ts + 当时的天数），用户把
+            # 「停用回探间隔」从 7 天改成 1 天它不会跟着动，人就一直排在 6 天后
+            # （2026-11-15 用户报的：改成 1 天了，界面还显示「6.8 天后探」）。
+            # 显式的 0 是「刚点了探测，马上探」，必须保住，不能被兜底成一周后。
             _np = rec.get("next_probe")
-            nxt = (float(_np) if _np is not None
-                   else float(rec.get("ts") or 0) + probe_gap)
+            _ts = float(rec.get("ts") or 0)
+            if _np is not None and float(_np) <= 0:
+                nxt = 0.0
+            elif _ts > 0:
+                nxt = _ts + probe_gap
+            else:
+                nxt = float(_np or 0)
             if nxt <= now:
                 it = dict(item)
                 it["_probe"] = True

@@ -889,6 +889,32 @@ finally:
     W.save_item = _orig_save26
 
 
+print("\n[27] 改了「停用回探间隔」要立刻生效，别还用写记录时的旧间隔（2026-11-15）")
+# 用户把间隔从 7 天改成 1 天，界面和调度都还按老快照算 → 一直显示「6.8 天后探」
+st27 = fresh_state()
+st27["authors"]["p"] = {"last_ts": int(now - 3 * 86400), "seen": [], "downloads": 0,
+                        "fails": {}, "last_post": int(now - 3 * 86400)}
+# 2 天前被判扫不到，写记录时按 7 天算的快照（next_probe = ts + 7 天，还在 5 天后）
+st27["no_api"] = {"p": {"rounds": 3, "ts": now - 2 * 86400, "nickname": "Np",
+                        "next_probe": now - 2 * 86400 + 7 * 86400}}
+W.save_state(st27)
+w27 = base_watch(["p"])
+w27["authors"][0]["enabled"] = False
+w27["settings"]["no_api_probe_days"] = 7
+_due7 = [x for x in W.which_authors_due(w27, st27) if str(x.get("uid")) == "p"]
+chk("间隔 7 天：还不到点，不查", not _due7, [x.get("uid") for x in _due7])
+# 只改设置（状态里的 next_probe 一个字不动）→ 应该按 ts + 1 天重算，已经过了
+w27["settings"]["no_api_probe_days"] = 1
+_due1 = [x for x in W.which_authors_due(w27, st27) if str(x.get("uid")) == "p"]
+chk("间隔改 1 天：立刻到点，要探", bool(_due1), [x.get("uid") for x in _due1])
+chk("排进的是探测队列（_probe=True）", bool(_due1) and _due1[0].get("_probe"), "")
+# 显式的 0（刚手动点过「探测」）不能被间隔兜成一周后
+st27["no_api"]["p"]["next_probe"] = 0
+w27["settings"]["no_api_probe_days"] = 7
+_due0 = [x for x in W.which_authors_due(w27, st27) if str(x.get("uid")) == "p"]
+chk("next_probe=0（手动探测）→ 照旧马上探", bool(_due0), [x.get("uid") for x in _due0])
+
+
 print("\n========================")
 
 if FAIL:

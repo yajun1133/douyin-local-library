@@ -2277,6 +2277,25 @@ function tagPickerPick(tag) {
 
 
 
+// 作品排序键（跟后端 scanner.work_sort_key 同一套口径）：
+//   日期 → 精确发布时间（没有账本就退化成文件写入时间）→ 作品ID → 文件写入时间
+// 2026-11-16 修：原来只比 date，同一天内保留的是 data.json 的数组顺序
+// （= 文件名里作品ID升序 ≈ 发布时间升序），于是右上角写着「↓ 最新在前」，
+// 当天却排成「最早在前」—— 16:28 刚发的作品排在三张之后。
+function workSortKey(w) {
+    const ts = Number(w.ts) || 0;
+    const mt = Number(w.mtime) || 0;
+    return [String(w.date || ''), ts || mt, Number(w.aid) || 0, mt];
+}
+
+function cmpWorkKey(a, b) {
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] === b[i]) continue;
+        return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+}
+
 // ② 左栏：作品方形卡片网格
 // 按当前分类 + 正/倒序，算出 rail 要显示的 works 下标数组（纯计算，不碰 DOM）
 function buildRailList(type) {
@@ -2290,11 +2309,11 @@ function buildRailList(type) {
             if (kind !== 'video') list.push(i);
         } else if (kind === type) list.push(i);
     });
-    // 按作品日期排序（desc = 最新在前，asc = 最早在前）
+    // 按作品时间排序（desc = 最新在前，asc = 最早在前）
     list.sort((x, y) => {
-        const dx = works[x].date || '', dy = works[y].date || '';
-        if (detailState.workDir === 'asc') return (dx < dy ? -1 : dx > dy ? 1 : x - y);
-        return (dx < dy ? 1 : dx > dy ? -1 : x - y);
+        const c = cmpWorkKey(workSortKey(works[x]), workSortKey(works[y]));
+        if (c) return detailState.workDir === 'asc' ? c : -c;
+        return x - y;
     });
     return list;
 }
@@ -2803,7 +2822,15 @@ function renderRail() {
     const works = (detailState.author && detailState.author.works) || [];
     rail.innerHTML = detailState.list.map(i => {
         const w = works[i];
-        const tip = ((w.date || '') + ' ' + (w.desc || '')).trim();
+        // 悬停看精确时间（卡面只显示日期）：有账本的给「发布 HH:MM」，
+        // 再附「下载 HH:MM」方便核对同一天里的先后（2026-11-16 用户要求）
+        const postAt = w.ts ? tsText(w.ts, true) : '';
+        const dlAt = w.mtime ? tsText(w.mtime, true) : '';
+        const tip = [
+            postAt ? '发布 ' + postAt : (w.date || ''),
+            dlAt ? '下载 ' + dlAt : '',
+            w.desc || '',
+        ].filter(Boolean).join('\n');
         const sel = detailState.selectMode && detailState.selected && detailState.selected.has(i);
         return `
         <div class="wall-card${detailState.index === i && !detailState.selectMode ? ' active' : ''}${sel ? ' selected' : ''}" data-idx="${i}"

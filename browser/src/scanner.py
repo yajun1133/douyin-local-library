@@ -101,6 +101,84 @@ def _desc_rank(d):
     return 1 if re.fullmatch(r"\d+", str(d)) else 2
 
 
+# ============ 作品发布时间账本（秒级） ============
+# 文件名里只有「年-月-日」，同一天内多条作品谁先谁后**没有任何依据**。以前只能沿用
+# `sorted(os.listdir())` 的字母序 —— 名字第三段是同一天里的作品 ID，ID 大体随时间递增，
+# 于是当天的顺序成了「最早 → 最新」，界面右上角写着「↓ 最新在前」，实际当天是反的
+# （2026-11-16 用户报的：16:28 刚发的作品排在三张之后）。
+#
+# 秒级发布时间只有追更落下的明细里有（watch_core.record_download 写 post_ts / post_at），
+# 这里读它建 aid → post_ts。没有账本的老作品退化成「文件写入时间」= 下载完成时刻：
+# 同一天内的下载先后基本等于发布先后，比字母序准得多。
+WATCH_DOWNLOADS = os.path.join(paths.DATA_DIR, "watch_downloads.jsonl")
+
+_POST_TS = None
+
+
+def post_ts_map():
+    """秒级发布时间索引：{"aid": {作品ID: ts}, "rel": {文件相对路径: ts}}。
+
+    两个索引都要建：文件名里的作品 ID 会被「描述为空 / 撞名保护」等情况抹掉，
+    这时还能从追更明细记下的 rel（我们下载时写进去的完整路径）反查到发布时间。
+    整份读一次就缓存，坏行直接跳过。
+    """
+    global _POST_TS
+    if _POST_TS is not None:
+        return _POST_TS
+    by_aid, by_rel = {}, {}
+    try:
+        with open(WATCH_DOWNLOADS, "r", encoding="utf-8", errors="replace") as fp:
+            for ln in fp:
+                # 快筛：没记发布时间的行占多数，不做 json 解析能省一大半时间
+                if '"post_ts"' not in ln:
+                    continue
+                try:
+                    r = json.loads(ln)
+                except ValueError:
+                    continue
+                if not isinstance(r, dict):
+                    continue
+                t = r.get("post_ts")
+                if not t:
+                    continue
+                t = int(t)
+                a = r.get("aid")
+                if a:
+                    by_aid[str(a)] = t
+                for rel in (r.get("rels") or []):
+                    if isinstance(rel, str) and rel:
+                        by_rel[rel] = t
+    except OSError:
+        pass
+    _POST_TS = {"aid": by_aid, "rel": by_rel}
+    return _POST_TS
+
+
+def work_post_ts(w, idx):
+    """这条作品的秒级发布时间：先按作品 ID，再按文件路径反查；都没有返回 0。"""
+    ts = idx["aid"].get(w.get("aid")) if w.get("aid") else 0
+    if ts:
+        return ts
+    for f in (w.get("files") or []):
+        ts = idx["rel"].get(f.get("rel") or "")
+        if ts:
+            return ts
+    return 0
+
+
+def work_sort_key(w):
+    """作品排序键（4 元组，越大越新）：日期 → 精确发布时间 → 作品ID → 文件写入时间。
+
+    第 2 位是「同一秒内的先后」：有 ts 用 ts，没有就用文件写入时间兜底。
+    局限：兜底那批作品的时间戳天生比真实发布时间晚（下载发生在发布之后），
+    所以同一天里「有 ts 」和「只有 mtime」两批混在一起时，后者会偏前排。
+    追更覆盖到的作者基本都有 ts，混排只出现在「追更漏抓、后来补下」的少数作品上。
+    """
+    ts = int(w.get("ts") or 0)
+    mt = int(w.get("mtime") or 0)
+    return (w.get("date") or "", ts or mt, int(w.get("aid") or 0), mt)
+
+
 def parse_work_filename(filename):
     """解析作品文件名，返回 (date, author, desc, seq, ext) 或 None"""
     m = FILE_RE.match(filename)
@@ -204,7 +282,8 @@ def scan_author_folder(folder_name):
                 break
 
     # 按作品聚合（同一日期+描述的一组图片算一个作品）
-    works_map = defaultdict(lambda: {"date": "", "desc": "", "media_type": "", "files": []})
+    works_map = defaultdict(lambda: {"date": "", "desc": "", "media_type": "", "files": [],
+                                     "aid": "", "mtime": 0, "ts": 0})
     video_count = 0
     image_count = 0
 
@@ -226,6 +305,11 @@ def scan_author_folder(folder_name):
             key = ("id", p["id"]) if p["id"] else ("dd", p["date"], p["desc"])
             w = works_map[key]
             w["date"] = p["date"]
+            # 作品 ID / 文件写入时间：同一天内的排序与「悬停看精确时间」都要用
+            if p["id"]:
+                w["aid"] = p["id"]
+            if f["mtime"] > w["mtime"]:
+                w["mtime"] = f["mtime"]
             # 描述取「更像人话的那条」：空 / 纯数字是 DouK 的 ID 兜底值，
             # 不能让它盖掉同作品另一份文件上的真描述（比如 #黑爵）。
             if _desc_rank(p["desc"]) > _desc_rank(w["desc"]):
@@ -242,6 +326,8 @@ def scan_author_folder(folder_name):
             w = works_map[key]
             w["date"] = ""
             w["desc"] = f["name"]
+            if f["mtime"] > w["mtime"]:
+                w["mtime"] = f["mtime"]
             if media == "video":
                 w["media_type"] = "video"
             elif not w["media_type"]:
@@ -249,6 +335,7 @@ def scan_author_folder(folder_name):
             w["files"].append((0, f["rel"], f["name"]))
 
     works = []
+    _pts = post_ts_map()
     for key, w in works_map.items():
         # 视频排前面：同一个作品可能同时有「封面 _1.jpeg」+「视频 _2.mp4」，
         # 之前按序号排会让 jpeg 抢到 files[0]，前端就当视频放，必然放不出来。
@@ -262,10 +349,22 @@ def scan_author_folder(folder_name):
         else:
             w["media_type"] = "image_single" if n_files <= 1 else "image_multi"
         w["file_count"] = n_files
-        works.append(w)
+        # 精确发布时间：追更明细里有就挂上（同一天内的排序靠它）。0 = 没账本，前端退化成 mtime。
+        w["ts"] = work_post_ts(w, _pts)
+        # 空的字段不写盘：data.json 有 28 万条作品，每条多几个空 key 就是几 MB
+        out = {"date": w["date"], "desc": w["desc"], "media_type": w["media_type"],
+               "files": w["files"], "file_count": n_files}
+        if w["aid"]:
+            out["aid"] = w["aid"]
+        if w["mtime"]:
+            out["mtime"] = w["mtime"]
+        if w["ts"]:
+            out["ts"] = w["ts"]
+        works.append(out)
 
-    # 按日期排序（新的在前）
-    works.sort(key=lambda w: w["date"], reverse=True)
+    # 按「日期 → 精确发布时间 → 作品ID → 文件写入时间」倒序（新的在前）。
+    # 2026-11-16 之前这里只比 date，同一天内保留的是 listdir 的字母序，等于「最早在前」。
+    works.sort(key=work_sort_key, reverse=True)
 
     dates = [w["date"] for w in works if w["date"]]
     earliest = min(dates) if dates else ""
@@ -520,7 +619,8 @@ def merge_accounts(existing, new):
             seen.add(key)
             dedup.append(w)
     existing["works"] = dedup
-    existing["works"].sort(key=lambda w: w.get("date") or "", reverse=True)
+    # 同一 UID 的两个文件夹合并后也要按同一套键重排（只比 date 会让当天次序乱掉）
+    existing["works"].sort(key=work_sort_key, reverse=True)
     # 重新统计（字段可能缺失：外部工具补进 user_data 的条目不一定带 media_type）
     vc = sum(1 for w in existing["works"] if w.get("media_type") == "video")
     ic = sum(1 for w in existing["works"]

@@ -4243,7 +4243,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c182';
+    content: 'v20261115c183';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -6886,7 +6886,9 @@ body.gallery-open { overflow: hidden; }
 .wv-tbl tbody tr.wv-link { cursor: pointer; }
 .wv-tbl tbody tr.wv-link:hover td { background: #f8fafc; }
 .wv-tbl tbody tr.wv-link:hover .wv-nm b { color: var(--primary); }
-.wv-tbl tbody tr.wv-off td { opacity: .5; }
+/* 停用的行：**整行不压透明**（2026-11-17 用户要求，和卡片一个口径 —— 压了以后
+   字、档位、按钮全是灰的，看着像坏了）。停用态靠状态列那颗橙色「已停用」+ 名字压灰区分。 */
+.wv-tbl tbody tr.wv-off .wv-nm b { color: #94a3b8; }
 .wv-tbl .wv-nm {
     display: inline-flex; align-items: center; gap: 5px;
     color: inherit; text-decoration: none; min-width: 0;

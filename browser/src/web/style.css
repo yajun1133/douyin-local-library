@@ -359,6 +359,14 @@ img.author-cover { display: block; width: 100%; aspect-ratio: 3/4; object-fit: c
 .detail-card.c-status { grid-area: status; }
 .detail-card.c-level { grid-area: level; }
 .detail-card.c-freq { grid-area: freq; }
+/* 没有「更新频率」卡时（注销 / 禁言封号 / 卖号 这类不会再更新的号）：整列一起收掉，
+   否则标签卡会被那 150px 的空列推到右边，中间留一道白缝（2026-11-17） */
+.detail-grid.no-freq {
+    grid-template-columns: 128px 232px minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+        "status level tags tags"
+        "hist   hist  hist note";
+}
 .detail-card.c-tags { grid-area: tags; position: relative; }
 .detail-card.c-note { grid-area: note; }
 .detail-card.c-hist { grid-area: hist; }
@@ -366,6 +374,9 @@ img.author-cover { display: block; width: 100%; aspect-ratio: 3/4; object-fit: c
     .detail-grid {
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         grid-template-areas: "status level" "freq tags" "hist hist" "note note";
+    }
+    .detail-grid.no-freq {
+        grid-template-areas: "status level" "tags tags" "hist hist" "note note";
     }
 }
 .detail-card {
@@ -4232,7 +4243,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c180';
+    content: 'v20261115c182';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -6888,6 +6899,30 @@ body.gallery-open { overflow: hidden; }
 .wv-tbl tr.wv-link:hover .wv-nm .go { opacity: 1; }
 .wv-tbl .wv-empty { text-align: center; color: var(--text-muted); padding: 26px 0; font-size: 13px; }
 
+/* 账号池那张表（2026-11-17）：右栏只有 392px，默认 14px 内边距 + 百分比列宽一定横向溢出，
+   「停用 / 启用」被裁在滚动条外面点不到（用户截图就是这个）。这里钉死五列宽度、
+   把内边距收到 6px，一行完整落在面板里，再也不用左右拖。 */
+.wv-tbl-pool { table-layout: fixed; font-size: 12px; }
+.wv-tbl-pool th, .wv-tbl-pool td { padding: 8px 6px; vertical-align: middle; }
+.wv-tbl-pool th:first-child, .wv-tbl-pool td:first-child { padding-left: 12px; }
+.wv-tbl-pool th:last-child, .wv-tbl-pool td:last-child { padding-right: 10px; }
+.wv-tbl-pool th { font-size: 11px; white-space: nowrap; }
+.wv-tbl-pool td.wv-num { font-size: 11.5px; }
+.wv-tbl-pool .wv-pool-name b { font-weight: 600; word-break: break-word; }
+.wv-tbl-pool .wv-pool-name .wv-tag { font-size: 10px; padding: 1px 4px; }
+.wv-tbl-pool .wv-tag { font-size: 10.5px; padding: 2px 5px; max-width: 100%; overflow: hidden; }
+.wv-tbl-pool .wv-pool-ops { text-align: right; white-space: nowrap; }
+.wv-tbl-pool .wv-pool-ops .btn-mini { padding: 0 5px; height: 21px; font-size: 11px; }
+.wv-tbl-pool .wv-pool-ops .btn-mini + .btn-mini { margin-left: 3px; }
+/* 停用的号：只把名字压灰，整行不再压透明 —— 压了以后那颗「启用」自己也是灰的，看着像点不动 */
+.wv-tbl-pool tr.wv-pool-off .wv-pool-name b { color: #94a3b8; }
+/* 全部号都停用时的提醒条：没有可用登录态，追更会空转 */
+.wv-acc-warn {
+    margin: 8px 10px 0; padding: 6px 9px; border-radius: 7px;
+    background: #fff7ed; border: 1px solid #fed7aa;
+    color: #b45309; font-size: 11.5px; line-height: 1.5;
+}
+
 /* 追更名单这张表固定列宽（2026-11-13）：以前是 auto 布局，每列宽度跟着这一屏
    内容的多少变，表头那几个字和下面那行永远差半格。定死之后表头就是列名，
    数据也永远在同一列上，数字列还用了等宽数字，扫一列不会左右跳。 */
@@ -6961,8 +6996,8 @@ body.gallery-open { overflow: hidden; }
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .wv-ccard .wv-ci-ops { margin-top: 8px; }
-/* 停用：封面压暗一点，一眼分得出来（文字区不着灰，免得名字看不清） */
-.wv-ccard.wv-off .author-cover { opacity: .55; filter: grayscale(.35); }
+/* 停用：只把名字压灰 + 「已停用」橙标，封面**不加蒙版**
+   （2026-11-17 用户明确要求：已停用的卡片不要那层黑色遮罩，图看不清） */
 .wv-ccard.wv-off .author-name { color: #64748b; }
 
 /* 设置里「数字 + 单位」：900 秒不如 15 分钟直观（2026-11-13 用户要求） */
@@ -7482,6 +7517,8 @@ details > summary:focus-visible {
 @media (max-width: 1120px) {
     .wv-tbl th, .wv-tbl td { padding: 9px 9px; }
     .wv-tbl .wv-ops .btn-mini { padding: 0 7px; }
+    /* 账号池那张表的宽度是钉死的，别跟着上面这条一起放宽，否则又会横向溢出 */
+    .wv-tbl-pool th, .wv-tbl-pool td { padding: 8px 6px; }
 }
 @media (max-width: 1100px) {
     .wv-main .wv-tbl th:nth-child(4),

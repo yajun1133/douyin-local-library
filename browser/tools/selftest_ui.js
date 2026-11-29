@@ -66,7 +66,7 @@ try {
     // 顶层 const / let 不会挂到 vm 的全局对象上，追加一行把它们交出来给测试用
     const EXPORTS = '\n;globalThis.__t = { uiFields, state, previewRowHtml, ndAuthorHead, ndCard,'
         + ' altSortedGroups, authorCardHtml, authorRowHtml, wvRenderTable, uiFieldsSectionHtml,'
-        + ' uiToggleField, uiSaveFields };';
+        + ' uiToggleField, uiSaveFields, wvRenderAccounts };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
     console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
@@ -236,6 +236,34 @@ chk('同时写进了 localStorage', JSON.parse(store['uiFields'] || '{}').newdl.
 fakeEl.checked = true;
 T.uiToggleField(fakeEl);
 chk('再勾上 → 恢复 true', T.uiFields.newdl.post === true, T.uiFields.newdl.post);
+
+console.log('\n[10] 账号池：停用/启用按钮带的是「目标状态」，不是按钮文字');
+// 这一格原来靠 `btn.textContent === '停用'` 反推，逻辑是反的：点「停用」发出去的是
+// enabled:true，服务端把值又设回 true = 什么都没发生（2026-11-17 用户报「停不掉」）。
+// 现在改成读 data-next（1=启用 / 0=停用），这里把两种行都过一遍。
+// [4] 那段把 getElementById 换成了 cells 缓存，这里直接复用同一份节点
+const accBox = sandbox.document.getElementById('wvAccBody');
+T.wvRenderAccounts({ accounts: [
+    { id: 'a1', label: '下载器账号', enabled: true, logged_in: true, sid_tail: 'f2133b',
+      ok: 49455, fail: 0, req_today: 4586, cool_left: 0, last_error: '' },
+    { id: 'a2', label: '小号', enabled: false, logged_in: true, sid_tail: '2c57c2',
+      ok: 0, fail: 0, req_today: 0, cool_left: 0, last_error: '' },
+] });
+const accHtml = accBox.innerHTML || '';
+const btnOf = (id) => (accHtml.match(new RegExp('data-aact="toggle" data-aid="' + id +
+    '" data-next="(\\d)"')) || [])[1];
+chk('启用中的号 → 按钮是停用（data-next=0）', btnOf('a1') === '0', btnOf('a1'));
+chk('停用中的号 → 按钮是启用（data-next=1）', btnOf('a2') === '1', btnOf('a2'));
+chk('五列都写死在 colgroup 里（不再靠 30% 撑）',
+    (accHtml.match(/<col[ >]/g) || []).length === 5, (accHtml.match(/<col[ >]/g) || []).length);
+chk('有可用号时不弹「全都停用」提醒', accHtml.indexOf('wv-acc-warn') < 0, '');
+T.wvRenderAccounts({ accounts: [
+    { id: 'a2', label: '小号', enabled: false, logged_in: true, sid_tail: '2c57c2',
+      ok: 0, fail: 0, req_today: 0, cool_left: 0, last_error: '' },
+] });
+chk('全停用 → 提醒条出现', (accBox.innerHTML || '').indexOf('wv-acc-warn') >= 0, '');
+chk('停用态不再整行压透明（wv-off 不套在号池行上）',
+    (accBox.innerHTML || '').indexOf('class="wv-off"') < 0, '');
 
 console.log('\n========================');
 if (FAIL.length) {

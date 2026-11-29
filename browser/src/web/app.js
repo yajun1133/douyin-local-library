@@ -2000,16 +2000,14 @@ function renderDetailTop() {
     ).join('');
 
     // 更新频率：day / 3天 / 周 / 月，做成「多选样式的标签」，点哪个亮哪个（单选语义）
-    // 账号状态在「禁用更新频率」列表里（注销/封号/卖号等）时不显示可点的 chips，只给一句提示。
-    // 2026-11-08 起频率值不再被清空（以前改状态就静默删值），所以这里要把存着的值
-    // 明确写出来 —— 否则用户会以为「设过的频率没了」。
+    // 账号状态在「禁用更新频率」列表里（注销/禁言封号/卖号…）时，整张卡片直接不出现
+    // （2026-11-17 用户口径：这类号「不会、也不需要更新」，别再显示「永不更新（原设置：周）」
+    //   那种半截提示）。点过的频率值仍然留在数据里，状态改回正常时能直接还原。
     const curFreq = String(a.update_freq || '').trim();
     const _freqDisabled = (state.updateFreqDisabledStatus || []).indexOf(String(a.status || '').trim()) >= 0;
-    const freqChips = _freqDisabled
-        ? `<span class="tag-hint" title="这个状态不参与更新频率筛选，但之前设的值保留着，改回正常就会恢复">${escapeHtml(a.status || '未设置')}永不更新${curFreq ? `（原设置：${escapeHtml(curFreq)}）` : ''}</span>`
-        : FREQ_LIST.map((v) =>
-            `<span class="freq-chip${curFreq === v ? ' active' : ''}" data-freq="${v}" title="更新频率：${v}" onclick="setFreq('${a.uid}', '${v}')">${v}</span>`
-        ).join('');
+    const freqChips = FREQ_LIST.map((v) =>
+        `<span class="freq-chip${curFreq === v ? ' active' : ''}" data-freq="${v}" title="更新频率：${v}" onclick="setFreq('${a.uid}', '${v}')">${v}</span>`
+    ).join('');
 
     // 数量直接写在每个分类后面（原来的「共 N 条」并到「全部作品」里，不再单独占一行标题）
     const typeCounts = workTypeCounts(a);
@@ -2117,7 +2115,7 @@ function renderDetailTop() {
             </div>
         </div>
     </div>
-    <div class="detail-grid">
+    <div class="detail-grid${_freqDisabled ? ' no-freq' : ''}">
         <div class="detail-card c-status">
             <h3>账号状态</h3>
             <select id="statusSelect" class="st-${statusKey(curStatus) || 'unset'}" onchange="setStatus('${a.uid}', this.value)">${statusOptions}</select>
@@ -2126,10 +2124,10 @@ function renderDetailTop() {
             <h3>作者等级<a class="lv-help" title="${LEVEL_HINT}">?</a></h3>
             <div class="level-chips">${levelChips}</div>
         </div>
-        <div class="detail-card c-freq">
+        ${_freqDisabled ? '' : `<div class="detail-card c-freq">
             <h3>更新频率</h3>
             <div class="freq-chips">${freqChips}</div>
-        </div>
+        </div>`}
         <div class="detail-card c-tags">
             <h3>标签<a class="tag-toggle" title="从已有标签里选，或新建一个" onclick="toggleTagPicker()">${detailState.tagOpen ? '完成' : '＋ 添加'}</a></h3>
             <div class="tag-editor">${tagList || '<span class="tag-hint">暂无标签</span>'}</div>
@@ -11189,9 +11187,20 @@ function wvRenderAccounts(d) {
             '把某个抖音号的 cookie 整段粘进来</div>';
         return;
     }
-    box.innerHTML = '<table class="wv-tbl"><thead><tr>' +
-        '<th style="width:30%">账号</th><th>今日请求</th><th>成功 / 失败</th><th>状态</th>' +
-        '<th style="width:128px"></th></tr></thead><tbody>' +
+    // 全部号都被停用时给一句明话：查询没有可用登录态，追更会一直空转
+    const allOff = !list.some((a) => a.enabled);
+    const warn = allOff
+        ? '<div class="wv-acc-warn">所有号都停用了 —— 现在没有任何登录态可用，追更查不到东西。' +
+          '点右边「启用」把要用的号放出来。</div>'
+        : '';
+    // 账号池列表（2026-11-17 改）：右栏只有 392px，原来 5 列 + 14px 内边距必然横向溢出，
+    // 「停用 / 启用」按钮被裁在滚动条外面（用户截图里就是这个现象，点不到）。
+    // 现在钉死列宽、收窄内边距，一行完整落在面板里。
+    box.innerHTML = warn + '<table class="wv-tbl wv-tbl-pool"><colgroup>'
+        + '<col><col style="width:46px"><col style="width:66px"><col style="width:62px"><col style="width:86px">'
+        + '</colgroup><thead><tr>' +
+        '<th>账号</th><th class="wv-num">今日</th><th class="wv-num">成功/失败</th><th>状态</th>' +
+        '<th></th></tr></thead><tbody>' +
         list.map((a) => {
             let st;
             if (!a.logged_in) st = '<span class="wv-tag off">没有登录态</span>';
@@ -11200,17 +11209,27 @@ function wvRenderAccounts(d) {
                 st = '<span class="wv-tag off" title="' + escapeHtml(a.last_error || '') + '">歇 ' +
                      Math.ceil(a.cool_left / 60) + ' 分钟</span>';
             } else st = '<span class="wv-tag hot">可用</span>';
-            return '<tr' + (a.enabled ? '' : ' class="wv-off"') + '>' +
-                '<td><b>' + escapeHtml(a.label || a.id) + '</b>' +
+            // 停用的号整理灰、整行不压透明 —— 压了以后那颗「启用」按钮自己也是灰的，
+            // 看着像不可点（2026-11-17）。
+            return '<tr' + (a.enabled ? '' : ' class="wv-pool-off"') + '>' +
+                '<td class="wv-pool-name"><b>' + escapeHtml(a.label || a.id) + '</b>' +
                     (a.sid_tail ? ' <span class="wv-tag cold" title="sessionid 末 6 位">…' +
                                   escapeHtml(a.sid_tail) + '</span>' : '') + '</td>' +
-                '<td>' + (a.req_today || 0) + '</td>' +
-                '<td>' + (a.ok || 0) + ' / ' + (a.fail || 0) + '</td>' +
+                '<td class="wv-num">' + (a.req_today || 0) + '</td>' +
+                '<td class="wv-num">' + (a.ok || 0) + '/' + (a.fail || 0) + '</td>' +
                 '<td>' + st + '</td>' +
-                '<td style="text-align:right;white-space:nowrap">' +
-                    '<button class="btn btn-mini" data-aact="toggle" data-aid="' + escapeHtml(a.id) + '">' +
+                '<td class="wv-pool-ops">' +
+                    // data-next 写目标状态，别再靠按钮文字反推 —— 原来那句
+                    // `enabled: btn.textContent === '停用'` 是反的，点「停用」发的是 enabled:true，
+                    // 等于什么都没做（这就是「按钮在那儿但停不掉」的原因）。
+                    '<button class="btn btn-mini" data-aact="toggle" data-aid="' + escapeHtml(a.id) + '"' +
+                        ' data-next="' + (a.enabled ? '0' : '1') + '"' +
+                        ' title="' + (a.enabled
+                            ? '停用这个号：不再用它查抖音（被限流换号时也会跳过它），随时可以再启用'
+                            : '重新启用：这个号重新参与查询') + '">' +
                         (a.enabled ? '停用' : '启用') + '</button>' +
-                    '<button class="btn btn-mini" data-aact="remove" data-aid="' + escapeHtml(a.id) + '">移出</button>' +
+                    '<button class="btn btn-mini" data-aact="remove" data-aid="' + escapeHtml(a.id) + '"' +
+                        ' title="把这个号移出账号池（已下载的作品不受影响）">移出</button>' +
                 '</td></tr>';
         }).join('') + '</tbody></table>';
 }
@@ -11296,7 +11315,18 @@ function wvBindOnce() {
             if (!btn) return;
             const id = btn.getAttribute('data-aid');
             const act = btn.getAttribute('data-aact');
-            if (act === 'toggle') wvPost({ action: 'account_toggle', id: id, enabled: btn.textContent === '停用' }, '已切换');
+            // 停用 / 启用：目标状态写在 data-next 上（1=启用、0=停用）。
+            // 以前是拿按钮文字反推（`textContent === '停用'`），逻辑是反的 —— 点「停用」
+            // 发出去的其实是 enabled:true，等于没反应（2026-11-17 用户报「点了停不掉」）。
+            if (act === 'toggle') {
+                const next = btn.getAttribute('data-next') === '1';
+                const row = ((wvState.data && wvState.data.accounts) || [])
+                    .filter((x) => String(x.id) === String(id))[0];
+                const nm = row ? (row.label || row.id) : id;
+                wvPost({ action: 'account_toggle', id: id, enabled: next },
+                       next ? ('已启用「' + nm + '」：重新参与查询')
+                            : ('已停用「' + nm + '」：不再用它查抖音，随时可以再启用'));
+            }
             if (act === 'remove') {
                 if (!confirm('把这个号从账号池移出？\n（只是不再用它查询，已下载的作品不受影响）')) return;
                 wvPost({ action: 'account_remove', id: id }, '已移出');

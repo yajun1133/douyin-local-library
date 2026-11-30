@@ -2000,14 +2000,15 @@ function renderDetailTop() {
     ).join('');
 
     // 更新频率：day / 3天 / 周 / 月，做成「多选样式的标签」，点哪个亮哪个（单选语义）
-    // 账号状态在「禁用更新频率」列表里（注销/禁言封号/卖号…）时，整张卡片直接不出现
-    // （2026-11-17 用户口径：这类号「不会、也不需要更新」，别再显示「永不更新（原设置：周）」
-    //   那种半截提示）。点过的频率值仍然留在数据里，状态改回正常时能直接还原。
+    // 账号状态在「禁用更新频率」列表里（注销/禁言封号/卖号…）时**卡片照样在**，里面直接写
+    // 状态 + 「永不更新」（2026-11-17 用户口径：「卖号，永不更新」，不要括号里的原设置）。
     const curFreq = String(a.update_freq || '').trim();
     const _freqDisabled = (state.updateFreqDisabledStatus || []).indexOf(String(a.status || '').trim()) >= 0;
-    const freqChips = FREQ_LIST.map((v) =>
-        `<span class="freq-chip${curFreq === v ? ' active' : ''}" data-freq="${v}" title="更新频率：${v}" onclick="setFreq('${a.uid}', '${v}')">${v}</span>`
-    ).join('');
+    const freqChips = _freqDisabled
+        ? `<span class="freq-never" title="这个状态下不查更新，也不需要设更新频率（点过的值仍在数据里，状态改回正常就会恢复）">${escapeHtml(a.status || '未设置')}，永不更新</span>`
+        : FREQ_LIST.map((v) =>
+            `<span class="freq-chip${curFreq === v ? ' active' : ''}" data-freq="${v}" title="更新频率：${v}" onclick="setFreq('${a.uid}', '${v}')">${v}</span>`
+        ).join('');
 
     // 数量直接写在每个分类后面（原来的「共 N 条」并到「全部作品」里，不再单独占一行标题）
     const typeCounts = workTypeCounts(a);
@@ -2115,7 +2116,7 @@ function renderDetailTop() {
             </div>
         </div>
     </div>
-    <div class="detail-grid${_freqDisabled ? ' no-freq' : ''}">
+    <div class="detail-grid">
         <div class="detail-card c-status">
             <h3>账号状态</h3>
             <select id="statusSelect" class="st-${statusKey(curStatus) || 'unset'}" onchange="setStatus('${a.uid}', this.value)">${statusOptions}</select>
@@ -2124,10 +2125,10 @@ function renderDetailTop() {
             <h3>作者等级<a class="lv-help" title="${LEVEL_HINT}">?</a></h3>
             <div class="level-chips">${levelChips}</div>
         </div>
-        ${_freqDisabled ? '' : `<div class="detail-card c-freq">
+        <div class="detail-card c-freq">
             <h3>更新频率</h3>
             <div class="freq-chips">${freqChips}</div>
-        </div>`}
+        </div>
         <div class="detail-card c-tags">
             <h3>标签<a class="tag-toggle" title="从已有标签里选，或新建一个" onclick="toggleTagPicker()">${detailState.tagOpen ? '完成' : '＋ 添加'}</a></h3>
             <div class="tag-editor">${tagList || '<span class="tag-hint">暂无标签</span>'}</div>

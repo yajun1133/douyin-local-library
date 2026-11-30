@@ -359,14 +359,6 @@ img.author-cover { display: block; width: 100%; aspect-ratio: 3/4; object-fit: c
 .detail-card.c-status { grid-area: status; }
 .detail-card.c-level { grid-area: level; }
 .detail-card.c-freq { grid-area: freq; }
-/* 没有「更新频率」卡时（注销 / 禁言封号 / 卖号 这类不会再更新的号）：整列一起收掉，
-   否则标签卡会被那 150px 的空列推到右边，中间留一道白缝（2026-11-17） */
-.detail-grid.no-freq {
-    grid-template-columns: 128px 232px minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas:
-        "status level tags tags"
-        "hist   hist  hist note";
-}
 .detail-card.c-tags { grid-area: tags; position: relative; }
 .detail-card.c-note { grid-area: note; }
 .detail-card.c-hist { grid-area: hist; }
@@ -374,9 +366,6 @@ img.author-cover { display: block; width: 100%; aspect-ratio: 3/4; object-fit: c
     .detail-grid {
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         grid-template-areas: "status level" "freq tags" "hist hist" "note note";
-    }
-    .detail-grid.no-freq {
-        grid-template-areas: "status level" "tags tags" "hist hist" "note note";
     }
 }
 .detail-card {
@@ -1208,6 +1197,13 @@ img.author-cover { display: block; width: 100%; aspect-ratio: 3/4; object-fit: c
 .freq-chip:hover { border-color: var(--primary); color: var(--primary); }
 .freq-chip.active {
     background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600;
+}
+/* 「卖号，永不更新」：这类状态不设频率，卡片里直接写一句人话（2026-11-17 用户要求）。
+   不加括号说明、不显示原设置 —— 一句话说完。 */
+.freq-never {
+    display: inline-flex; align-items: center; height: 22px;
+    font-size: 11.5px; color: #94a3b8; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
 }
 /* 大小号卡片右上角的「关联」按钮（移到 h3 里，替代原来详情操作行的关联按钮） */
 .alt-link-btn {
@@ -4243,7 +4239,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c183';
+    content: 'v20261115c184';
     position: fixed;
     right: 6px;
     bottom: 3px;

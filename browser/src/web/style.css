@@ -1018,6 +1018,63 @@ img.author-cover { display: block; width: 100%; aspect-ratio: 3/4; object-fit: c
 .batch-opt-count { margin-left: auto; font-size: 12px; color: var(--text-muted); }
 .batch-opt-count b { color: var(--primary); }
 .batch-opts.disabled { opacity: 0.55; pointer-events: none; }
+
+/* ===== 新作品检测（2026-11-18）=====
+   批量页里独立的一块：范围 chip + 四类筛选 + 横栏/卡片两种视图。
+   视觉上跟「批量设置」同一张卡片的语气，但自己的边框色重一点 —— 用户要求「单独列出来」。 */
+.nc-panel {
+    border: 1px solid #dbe3ef; background: var(--panel); border-radius: 12px;
+    padding: 12px 14px; margin: 4px 0 14px; box-shadow: var(--shadow);
+}
+.nc-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.nc-title { font-size: 14px; font-weight: 700; }
+.nc-sub { font-size: 11.5px; color: var(--text-muted); }
+.nc-spacer { flex: 1 1 auto; }
+.nc-view { display: inline-flex; gap: 4px; }
+.nc-view .btn-mini.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.nc-scope {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border);
+}
+.nc-scope-label { font-size: 12px; font-weight: 600; color: var(--text-muted); flex-shrink: 0; }
+.nc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.nc-chip {
+    font-size: 11.5px; padding: 3px 10px; border-radius: 20px; cursor: pointer;
+    border: 1px solid var(--border); background: #f8fafc; color: #475569; font-family: inherit;
+}
+.nc-chip:hover { border-color: #c7d2fe; color: #1d4ed8; }
+.nc-chip.on { background: #e0eaff; border-color: #93b4f7; color: #1d4ed8; font-weight: 600; }
+.nc-scope-hint { font-size: 11px; color: #94a3b8; }
+.nc-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 8px; }
+.nc-filters:empty { display: none; }
+.nc-body { margin-top: 4px; }
+.nc-empty {
+    padding: 18px 14px; border: 1px dashed var(--border); border-radius: 10px;
+    font-size: 12px; color: var(--text-muted); line-height: 1.9; background: #fbfcfe;
+}
+/* 结论徽章：绿=有更新（红是涨，绿在这是「有新东西」的语义色，不用红——红留给删除/危险） */
+.nc-badge {
+    display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 20px;
+    white-space: nowrap; font-weight: 600;
+}
+.nc-badge.new { background: #e7f7ee; color: #15803d; }
+.nc-badge.same { background: #f1f5f9; color: #64748b; font-weight: 500; }
+.nc-badge.empty { background: #eef2f7; color: #51617a; font-weight: 500; }
+.nc-badge.fail { background: #fff4e5; color: #b45309; font-weight: 500; }
+.nc-badge.unban { background: #fde8ef; color: #be123c; margin-left: 5px; }
+.nc-badge.revealed { background: #e0f2fe; color: #0369a1; margin-left: 5px; }
+.nc-tbl { width: 100%; }
+.nc-tbl th { font-size: 11px; white-space: nowrap; }
+.nc-tbl td { font-size: 12px; vertical-align: middle; }
+.nc-tbl .nc-nm b { font-weight: 600; }
+.nc-tbl tbody tr { cursor: pointer; }
+.nc-tbl tbody tr:hover { background: #f8fafc; }
+.nc-tbl .nc-dt { color: #475569; white-space: nowrap; }
+.nc-dim { color: #94a3b8; }
+.nc-grid { padding: 4px 0 0; }
+.nc-card { position: relative; }
+.nc-card-badge { position: absolute; z-index: 2; top: 8px; left: 8px; }
+.nc-card-badge .nc-badge { box-shadow: 0 1px 4px rgba(0, 0, 0, .12); }
 .batch-summary { margin-bottom: 4px; }
 .batch-section-head {
     display: flex; align-items: baseline; gap: 8px;
@@ -4239,7 +4296,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c185';
+    content: 'v20261115c189';
     position: fixed;
     right: 6px;
     bottom: 3px;

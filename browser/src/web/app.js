@@ -5420,6 +5420,7 @@ async function openBatchView() {
     restoreBatchOptions();       // 恢复上次的勾选/顺序
     refreshBatchPreview();       // 算「本次将获取 N 个」
     renderBatchPanel();
+    ncInit();                    // 新作品检测：画范围 chip + 拉上次结果（在跑就接着轮询）
     await refreshBatchView();
 }
 
@@ -5946,6 +5947,351 @@ async function stopLatestRefresh() {
         });
         showToast('已请求停止，正在收尾');
     } catch (e) { showToast('停止失败：' + e.message); }
+}
+
+// ===== 新作品检测（2026-11-18 用户要求）=====
+// 「批量获取资料」里独立的一块：只回答一句「这些号在抖音上有没有本地还没有的作品」。
+// 一个号**只打一次**接口（主页第一页 18 条），拿每条作品的 ID 和「已下载 ID 全集」比 ——
+// 本地 works 只有日期，同一天发两条时分不出来，必须按 ID 判（口径同追更）。
+// 四类：有更新 / 没更新 / 没作品 / 没查到；判定在服务端 newcheck.py，这里只负责画。
+const NC_FILTERS = [
+    ['all', '全部', '这次检测到的全部作者'],
+    ['new', '有更新', '主页第一页里有本地还没有的作品（解封 / 复更的都在这里）'],
+    ['same', '没更新', '主页能打开，但第一页全是本地已有的'],
+    ['empty', '没作品', '抖音上一条公开作品都没有（封号 / 私密 / 清空）'],
+    ['fail', '没查到', '接口报错、SEC_UID 失效或被风控挡了 —— 这不是结论，过一会儿再试'],
+];
+// 范围可选的状态：和导出页那个状态列表同一份（用户自己的口径）
+const NC_STATUS_CHIPS = ['禁言/封号', '注销', '停更/偶更', '私密账号', '正常', '卖号', '不好看了', '待修改'];
+
+const ncState = { data: null, filter: 'new', view: 'table', statuses: [], timer: 0, pulled: false };
+try {
+    const v = localStorage.getItem('ncView');
+    if (v === 'card' || v === 'table') ncState.view = v;
+    const f = localStorage.getItem('ncFilter');
+    if (f && NC_FILTERS.some((x) => x[0] === f)) ncState.filter = f;
+    const st = JSON.parse(localStorage.getItem('ncStatuses') || 'null');
+    if (Array.isArray(st)) ncState.statuses = st.filter((x) => typeof x === 'string');
+} catch (e) { /* 隐私模式：用默认值 */ }
+
+function ncSavePrefs() {
+    try {
+        localStorage.setItem('ncView', ncState.view);
+        localStorage.setItem('ncFilter', ncState.filter);
+        localStorage.setItem('ncStatuses', JSON.stringify(ncState.statuses));
+    } catch (e) { /* 存不了就算了 */ }
+}
+
+function ncRenderChips() {
+    const box = document.getElementById('ncStatusChips');
+    if (!box) return;
+    box.innerHTML = NC_STATUS_CHIPS.map((st) => {
+        const on = ncState.statuses.indexOf(st) >= 0;
+        return '<button type="button" class="nc-chip' + (on ? ' on' : '') + '"' +
+            ' data-ncst="' + escapeHtml(st) + '" onclick="ncToggleStatus(this)"' +
+            ' title="' + (on ? '已选中：这一轮只查这个状态' : '点一下只查这个状态（可以多选；都不选 = 全部）') + '">' +
+            escapeHtml(st) + '</button>';
+    }).join('');
+}
+
+function ncToggleStatus(el) {
+    const st = el && el.getAttribute ? el.getAttribute('data-ncst') : '';
+    if (!st) return;
+    const i = ncState.statuses.indexOf(st);
+    if (i >= 0) ncState.statuses.splice(i, 1);
+    else ncState.statuses.push(st);
+    ncSavePrefs();
+    ncRenderChips();
+}
+
+function ncSetView(v) {
+    if (v !== 'table' && v !== 'card') return;
+    ncState.view = v;
+    ncSavePrefs();
+    ncRender();
+}
+
+function ncSetFilter(f) {
+    if (!NC_FILTERS.some((x) => x[0] === f)) return;
+    ncState.filter = f;
+    ncSavePrefs();
+    ncRender();
+}
+
+async function ncStart() {
+    const btn = document.getElementById('ncRunBtn');
+    if (btn && btn.disabled) return;
+    const sel = document.getElementById('ncLimit');
+    const lim = parseInt((sel && sel.value) || '200', 10) || 0;
+    if (btn) { btn.disabled = true; btn.textContent = '启动中…'; }
+    try {
+        const r = await fetch('/api/new_check', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'start', statuses: ncState.statuses, limit: lim }),
+        }).then((x) => x.json());
+        if (!r.ok) {
+            showToast(r.already ? '上一轮检测还在跑' : ('启动失败：' + (r.error || '未知')));
+            if (btn) { btn.disabled = false; btn.textContent = '开始检测'; }
+            return;
+        }
+        const scope = ncState.statuses.length ? ncState.statuses.join(' / ') : '全部账号';
+        showToast('开始检测：' + scope + (lim ? ('，这一轮最多 ' + lim + ' 个') : '（跑到完为止）'));
+        ncPoll();
+    } catch (e) {
+        showToast('启动失败：' + (e && e.message ? e.message : e));
+        if (btn) { btn.disabled = false; btn.textContent = '开始检测'; }
+    }
+}
+
+async function ncStop() {
+    try {
+        await fetch('/api/new_check', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'stop' }),
+        });
+        showToast('已请求停止，正在收尾');
+    } catch (e) { showToast('停止失败：' + e.message); }
+}
+
+async function ncPull() {
+    let s = null;
+    try {
+        s = await fetch('/api/new_check/status', { cache: 'no-store' }).then((r) => r.json());
+    } catch (e) { return null; }              // 服务重启中，下一轮再说
+    if (s && s.ok !== false) {
+        ncState.data = s;
+        ncState.pulled = true;
+        ncRender();
+    }
+    return s;
+}
+
+function ncPoll() {
+    if (ncState.timer) return;
+    const tick = async () => {
+        const s = await ncPull();
+        if (!s) return;
+        if (!s.running) {
+            ncStopPoll();
+            if (s.done || s.error) {
+                // 这轮真跑过的数（不是整张表）—— 表里可能还留着上一批的结果
+                showToast('这一轮检测完：有更新 ' + (s.new || 0) + ' · 没更新 ' + (s.same || 0)
+                    + ' · 没作品 ' + (s.empty || 0) + (s.fail ? (' · 没查到 ' + s.fail) : '')
+                    + (s.error ? ('（' + s.error + '）') : ''));
+            }
+        }
+    };
+    tick();
+    ncState.timer = setInterval(tick, 2000);
+}
+
+function ncStopPoll() {
+    if (ncState.timer) { clearInterval(ncState.timer); ncState.timer = null; }
+}
+
+// 一行 / 一张卡片上都要用的小工具
+function ncShort(ts) {
+    // '2026-11-18 09:09' → '11-18 09:09'（列表里年份没意义，省地方）
+    const s = String(ts || '');
+    return s.length >= 16 ? s.slice(5, 16) : s;
+}
+
+function ncBadge(r) {
+    const k = r.kind;
+    if (k === 'new') {
+        const n = (r.new_n || 0) + (r.page_full ? '+' : '');
+        return '<span class="nc-badge new" title="第一页里有 ' + (r.new_n || 0) + ' 条本地没有的作品'
+            + (r.page_full ? '（整页都是新的，更早的还没翻到）' : '') + '">有更新 +' + n + '</span>';
+    }
+    if (k === 'empty') {
+        return '<span class="nc-badge empty" title="抖音上一条公开作品都没有（封号 / 私密 / 清空）">没作品</span>';
+    }
+    if (k === 'fail') {
+        return '<span class="nc-badge fail" title="' + escapeHtml(r.reason || '没查到') + '">没查到</span>';
+    }
+    return '<span class="nc-badge same" title="主页能打开，但第一页全是本地已有的">没更新</span>';
+}
+
+function ncMatch(r, f) {
+    if (!f || f === 'all') return true;
+    return r.kind === f;
+}
+
+function ncRenderFilters(rows) {
+    const box = document.getElementById('ncFilters');
+    if (!box) return;
+    box.innerHTML = NC_FILTERS.map(([k, label, tip]) => {
+        const n = rows.filter((r) => ncMatch(r, k)).length;
+        // 「没查到」一次都没有的时候不占位置（大多数跑完是 0，留着只会让人以为有东西）
+        if (k === 'fail' && !n) return '';
+        const on = ncState.filter === k;
+        return '<button class="btn work-filter-btn' + (on ? ' active' : '') + '" role="tab"' +
+            ' aria-selected="' + (on ? 'true' : 'false') + '" data-ncf="' + k + '"' +
+            ' title="' + escapeHtml(tip) + '" onclick="ncSetFilter(\'' + k + '\')">' +
+            escapeHtml(label) + '<b class="wf-n">' + n + '</b></button>';
+    }).join('');
+}
+
+function ncRender() {
+    const d = ncState.data || {};
+    const rows = d.results || [];
+    const running = !!d.running;
+    const counts = d.counts || {};
+    // ---- 头部：进度 / 按钮 ----
+    const sub = document.getElementById('ncSub');
+    const runBtn = document.getElementById('ncRunBtn');
+    const stopBtn = document.getElementById('ncStopBtn');
+    if (sub) {
+        if (running) {
+            // 跑的过程中报的是**这一轮**的数（服务端 state）；没跑的时候报整张表（counts）。
+            // 两个口径混着说会让人以为「上一批的结果也算进了这轮」，所以这里写「本轮」
+            sub.textContent = '检测中 ' + (d.done || 0) + '/' + (d.total || '?')
+                + (d.pausing ? ' ⏸（休息 30 秒）' : '')
+                + ' · 本轮 有更新 ' + (d.new || 0) + ' · 没更新 ' + (d.same || 0)
+                + ' · 没作品 ' + (d.empty || 0)
+                + (d.fail ? (' · 没查到 ' + d.fail) : '');
+        } else if (rows.length) {
+            const when = d.finished ? (' · 上次 ' + d.finished.slice(5, 16)) : '';
+            sub.textContent = '共 ' + rows.length + ' 个号 · 有更新 ' + (counts.new || 0)
+                + ' · 没更新 ' + (counts.same || 0) + ' · 没作品 ' + (counts.empty || 0)
+                + (counts.fail ? (' · 没查到 ' + counts.fail) : '') + when
+                + (d.error ? ('（' + d.error + '）') : '');
+        } else {
+            sub.textContent = '选范围 → 开始检测（和本地最新对比，分有更新 / 没更新 / 没作品）';
+        }
+    }
+    if (runBtn) {
+        runBtn.disabled = running;
+        runBtn.textContent = running ? '检测中…' : '开始检测';
+    }
+    if (stopBtn) stopBtn.classList.toggle('hidden', !running);
+    // 视图按钮
+    const vb = document.getElementById('ncViewBtns');
+    if (vb) {
+        Array.from(vb.querySelectorAll('button[data-ncv]')).forEach((b) => {
+            b.classList.toggle('active', b.getAttribute('data-ncv') === ncState.view);
+        });
+    }
+    ncRenderFilters(rows);
+
+    // ---- 主体 ----
+    const box = document.getElementById('ncBody');
+    if (!box) return;
+    if (!rows.length) {
+        box.innerHTML = '<div class="nc-empty">' + (running ? '正在检测，第一个结果马上出来…'
+            : '还没检测过 —— 选好范围，点「开始检测」。<br>每个号只打一次接口，拿主页第一页作品和本地已下载的作品比，不会下载任何东西。')
+            + '</div>';
+        return;
+    }
+    const show = rows.filter((r) => ncMatch(r, ncState.filter));
+    if (!show.length) {
+        const label = (NC_FILTERS.filter((x) => x[0] === ncState.filter)[0] || ['', '这一栏'])[1];
+        box.innerHTML = '<div class="nc-empty">「' + escapeHtml(label) + '」现在是空的。</div>';
+        return;
+    }
+    if (ncState.view === 'card') {
+        box.innerHTML = '<div class="wv-grid nc-grid">' + show.map(ncCardHtml).join('') + '</div>';
+    } else {
+        box.innerHTML = '<table class="wv-tbl nc-tbl"><thead><tr>'
+            + '<th>作者</th><th>状态</th><th>结论</th>'
+            + '<th title="抖音主页：最新一条作品的发布时间 + 对外可见的作品数">抖音（最新 / 作品）</th>'
+            + '<th title="本地库里：最新作品的发布日期 + 作品数。本地比抖音多，通常是对方删过作品">本地（最新 / 作品）</th>'
+            + '</tr></thead><tbody>' + show.map(ncRowHtml).join('') + '</tbody></table>';
+    }
+}
+
+function ncRowHtml(r) {
+    // 两个「恢复」的信号分开写：解封 ≠ 转公开，混成一个标签会说不清
+    const unban = r.unban
+        ? '<span class="nc-badge unban" title="本地标着禁言/封号，这次却扫到了新作品 —— 大概率已经解封">疑似解封</span>'
+        : (r.revealed
+            ? '<span class="nc-badge revealed" title="本地标着「私密账号」，这次主页又能扫到新作品了 —— 已转公开">已转公开</span>'
+            : '');
+    const dy = r.douyin_latest
+        ? '<span title="' + escapeHtml(r.douyin_latest) + '">' + escapeHtml(ncShort(r.douyin_latest)) + '</span>'
+            + (r.douyin_count === null || r.douyin_count === undefined ? ''
+                : ' <span class="nc-dim">· ' + r.douyin_count + ' 个</span>')
+        : '<span class="nc-dim">—</span>';
+    const lc = r.local_latest
+        ? '<span title="最新一条作品发布于 ' + escapeHtml(r.local_latest) + '">'
+            + escapeHtml(r.local_latest) + '</span> <span class="nc-dim">· ' + (r.local_count || 0) + ' 个</span>'
+        : '<span class="nc-dim">本地没有作品</span>';
+    const tip = (r.reason ? (r.reason + '\n') : '') + '检测于 ' + String(r.at || '—').slice(5, 16);
+    const why = ' title="' + escapeHtml(tip) + '"';
+    return '<tr class="nc-row" data-uid="' + escapeHtml(r.uid) + '" tabindex="0"' + why + '>'
+        + '<td class="nc-nm"><b>' + escapeHtml(r.nickname || r.uid) + '</b>' + unban + '</td>'
+        + '<td>' + (r.status ? '<span class="wv-tag cold">' + escapeHtml(r.status) + '</span>'
+            : '<span class="nc-dim">—</span>') + '</td>'
+        + '<td>' + ncBadge(r) + '</td>'
+        + '<td class="nc-dt">' + dy + '</td>'
+        + '<td class="nc-dt">' + lc + '</td>'
+        + '</tr>';
+}
+
+function ncCardHtml(r) {
+    const cover = coverUrlFrom(r.cover);
+    const coverHtml = cover
+        ? '<img class="author-cover cm-' + state.coverMode + '" src="' + cover + '" loading="lazy" alt="" onerror="coverBroken(this)">'
+        : '<div class="author-cover placeholder cm-' + state.coverMode + '" style="display:flex;align-items:center;justify-content:center;font-size:32px">📱</div>';
+    const dy = r.douyin_latest ? ('抖音 ' + ncShort(r.douyin_latest)) : '抖音 没有作品';
+    const lc = r.local_latest ? ('本地 ' + r.local_latest + ' · ' + (r.local_count || 0) + ' 个')
+        : '本地 没有作品';
+    const tip = (r.reason ? (r.reason + '\n') : '') + '检测于 ' + String(r.at || '—').slice(5, 16);
+    const why = ' title="' + escapeHtml(tip) + '"';
+    return '<div class="author-card wv-citem wv-ccard nc-card" data-uid="' + escapeHtml(r.uid) + '" tabindex="0"' + why + '>'
+        + '<span class="nc-card-badge">' + ncBadge(r) + '</span>'
+        + coverHtml
+        + '<div class="author-info">'
+        + '<div class="author-name">' + escapeHtml(r.nickname || r.uid) + '</div>'
+        + '<div class="author-meta">' + escapeHtml(dy) + '</div>'
+        + '<div class="author-meta">' + escapeHtml(lc) + '</div>'
+        + '<div class="author-tags">'
+            + (r.status ? statusTagHtml(r.status) : '')
+            + (r.unban ? '<span class="nc-badge unban">疑似解封</span>' : '')
+            + (r.revealed ? '<span class="nc-badge revealed">已转公开</span>' : '')
+        + '</div>'
+        + '</div></div>';
+}
+
+// 待下载区那套「点一下开作者页」的手感：横栏和卡片共用一份
+function ncBindOnce() {
+    const box = document.getElementById('ncPanel');
+    if (!box || box.dataset.ncBound === '1') return;
+    box.dataset.ncBound = '1';
+    const open = (e) => {
+        if (e.target.closest('.nc-chip')) return;
+        const hit = e.target.closest('tr[data-uid], .nc-card[data-uid]');
+        if (!hit) return;
+        const uid = hit.getAttribute('data-uid');
+        if (uid) openAuthor(uid);
+    };
+    box.addEventListener('click', open);
+    box.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const hit = e.target.closest('tr[data-uid], .nc-card[data-uid]');
+        if (!hit) return;
+        e.preventDefault();
+        const uid = hit.getAttribute('data-uid');
+        if (uid) openAuthor(uid);
+    });
+}
+
+// 打开这一页时调一次：画范围 chip、拉上次结果、让它在跑的话自动接着轮询
+function ncInit() {
+    ncRenderChips();
+    ncBindOnce();
+    const sel = document.getElementById('ncLimit');
+    if (sel && !sel.dataset.ncInit) {
+        sel.dataset.ncInit = '1';
+        try {
+            const saved = localStorage.getItem('ncLimit');
+            if (saved) sel.value = saved;
+        } catch (e) { /* 忽略 */ }
+        sel.addEventListener('change', () => {
+            try { localStorage.setItem('ncLimit', sel.value); } catch (e) { /* 忽略 */ }
+        });
+    }
+    ncPull().then((s) => { if (s && s.running) ncPoll(); });
 }
 
 async function batchFetchProfiles() {

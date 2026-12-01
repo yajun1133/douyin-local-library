@@ -224,6 +224,59 @@ def fetch_author_latest(cr, ab, ck, bi, sec_uid, retry=2):
     return ""
 
 
+def fetch_author_page(cr, ab, ck, bi, sec_uid, retry=2, count=18):
+    """拉作者主页**第一页**作品，返回 (items, err)。
+
+    和 `fetch_author_latest()` 打的是同一个接口，区别是这里要的是**整页的 ID 与时间**
+    —— 「有没有新作品」不能只看最新那条的时间：本地 works 只有日期（年-月-日），
+    而作者可能今天发了第三条，日期比出来是一样的。有了 ID 就能和已下载 ID 全集硬比。
+
+    items: `[{"id": "7...", "ct": 1760000000}, ...]`，按 create_time 倒序
+    err:   非空 = 这次没拿到（HTTP/状态码/异常），items 一定是空列表
+    """
+    items, last = [], ""
+    if not sec_uid:
+        return [], "没有 SEC_UID"
+    for attempt in range(1, retry + 1):
+        try:
+            q = build_query(bi)
+            q["sec_user_id"] = sec_uid
+            q["count"] = str(count)
+            q["max_cursor"] = "0"
+            q["locate_query"] = "false"
+            q["publish_video_strategy_type"] = "2"
+            q["a_bogus"] = ab.get_value(urlencode(q), body="",
+                                        content_type="application/x-www-form-urlencoded")
+            r = cr.get("https://www.douyin.com/aweme/v1/web/aweme/post/",
+                       params=q,
+                       headers=make_headers(ck, "https://www.douyin.com/user/" + sec_uid),
+                       impersonate="chrome146", timeout=20)
+            if r.status_code != 200:
+                last = "HTTP %s" % r.status_code
+                time.sleep(attempt * 1.2)
+                continue
+            d = r.json()
+            if d.get("status_code") not in (0, None):
+                last = "status=%s %s" % (d.get("status_code"), d.get("status_msg") or "")
+                time.sleep(attempt * 1.2)
+                continue
+            for a in d.get("aweme_list") or []:
+                aid = str((a or {}).get("aweme_id") or "")
+                if not aid:
+                    continue
+                try:
+                    ct = int((a or {}).get("create_time") or 0)
+                except (TypeError, ValueError):
+                    ct = 0
+                items.append({"id": aid, "ct": ct})
+            items.sort(key=lambda x: -int(x.get("ct") or 0))
+            return items, ""
+        except Exception as e:
+            last = "%s: %s" % (type(e).__name__, e)
+            time.sleep(attempt * 1.2)
+    return [], last
+
+
 def run(req):
     count = int(req.get("count") or 20)
     source = str(req.get("source") or "collect").strip()

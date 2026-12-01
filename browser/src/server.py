@@ -59,6 +59,8 @@ import blacklist as _BL  # noqa: E402
 import download_db  # noqa: E402  下载记录库（作者最后一次下载时间 / 文件数）
 import watch_core as WC  # noqa: E402  追更：名单/状态的读写（纯 JSON，3.13 也能 import；
                          # 真正联网扫描的部分在 watch.py，必须由 3.12 子进程跑）
+import newcheck as NC  # noqa: E402  新作品检测的**纯逻辑**（有更新/没更新/没作品/没查到的判定），
+                       # 联网取数据仍走 latest_helper.py（3.12 签名请求）
 
 BASE_DIR = paths.MEDIA_BASE
 SCAN_ROOT = paths.SCAN_ROOT
@@ -1998,6 +2000,23 @@ LATEST_STATE = {
     "pausing": False,   # 正在「每 25 个歇 30 秒」的空档里，前端显示 ⏸，免得看着像卡死
     "last_error": "",   # 最近一次失败的「昵称：原因」，跑完给用户看，省得只知道「失败了 N 个」
 }
+# 新作品检测（2026-11-18 用户要求）：批量看「我选的这些号有没有新作品」，
+# 和本地最新对比，分 有更新 / 没更新 / 没作品 / 没查到。
+# 一次请求（aweme/post 第一页）就能同时拿到：每条作品的 ID 与时间（判新）+ 抖音作品数，
+# 节奏照抄「查发布时间」（同一条签名链路，别自己拍脑袋定快慢）。
+_NEWCHECK_LOCK = threading.Lock()
+NEWCHECK_CACHE_PATH = os.path.join(paths.DATA_DIR, "new_check.json")
+NEWCHECK_INTERVAL = LATEST_INTERVAL          # 秒/个，抖动同 LATEST
+NEWCHECK_CHUNK_MAX = 600                     # 单轮默认上限；传 0 = 不限（整批跑完）
+NEWCHECK_PAGE_SIZE = 18                      # 第一页条数（和 fetch_author_latest 的 count 一致）
+NEWCHECK_FAIL_BREAK = LATEST_FAIL_BREAK
+_NEWCHECK_CACHE = {}     # uid -> 上一次的检测结果（含 at），重启后还在
+NEWCHECK_STATE = {
+    "running": False, "done": 0, "total": 0, "stop": False,
+    "new": 0, "same": 0, "empty": 0, "fail": 0,   # 四类计数（跑的过程中就显示）
+    "error": "", "last_error": "", "pausing": False,
+    "started": "", "finished": "", "statuses": [], "skipped": 0,
+}
 BACKUP_DIR = paths.BACKUP_DIR
 # 标注台的落盘目录（2026-10-31）：用户在 /annotate.html 上圈出来的界面意见存这里，
 # 文件名由服务端拼，前端传什么都不影响落盘位置。
@@ -3027,6 +3046,203 @@ def latest_worker(limit=LATEST_CHUNK_MAX, force=False):
         with _LATEST_STATE_LOCK:
             LATEST_STATE.update(running=False, pausing=False, error=error,
                                 finished=time.strftime("%Y-%m-%d %H:%M:%S"))
+
+
+# ============ 新作品检测（2026-11-18） ============
+# 用户诉求：「批量采集一下我所选的账号有没有新的作品（与本地最新对比），有多少作品；
+# 比如我选禁言/封号的，就可以检测作者解封了没有、解封之后是否更新了」。
+# 结果按 有更新 / 没更新 / 没作品 / 没查到 分类，面板上和追更一样可切换、可切横栏/卡片。
+
+def _newcheck_ensure():
+    """第一次用到时把上次的结果读进内存（重启面板还能看到上一批）。"""
+    global _NEWCHECK_CACHE
+    if _NEWCHECK_CACHE:
+        return
+    try:
+        with open(NEWCHECK_CACHE_PATH, "r", encoding="utf-8") as fp:
+            d = json.load(fp)
+    except (OSError, ValueError):
+        return
+    acc = d.get("authors") if isinstance(d, dict) else None
+    if isinstance(acc, dict):
+        _NEWCHECK_CACHE = {str(k): v for k, v in acc.items() if isinstance(v, dict)}
+
+
+def _newcheck_cache_save():
+    try:
+        os.makedirs(paths.DATA_DIR, exist_ok=True)
+        tmp = NEWCHECK_CACHE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fp:
+            json.dump({"version": 1, "authors": _NEWCHECK_CACHE}, fp, ensure_ascii=False)
+        os.replace(tmp, NEWCHECK_CACHE_PATH)
+    except OSError as e:
+        print("[newcheck] 写缓存失败：%s" % e, flush=True)
+
+
+def _newcheck_at_ts(uid):
+    """上次检测这个号的时间戳（没查过算 0 → 排队最前）。"""
+    at = str((_NEWCHECK_CACHE.get(str(uid)) or {}).get("at") or "")
+    try:
+        return time.mktime(time.strptime(at, "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return 0
+
+
+def _newcheck_targets(statuses=None):
+    """要检测的号：有 SEC_UID 的本地作者，按状态筛（空 = 全部），最久没查的排前面。"""
+    want = {str(x).strip() for x in (statuses or ()) if str(x).strip()}
+    out = []
+    for uid, a in (CACHE.get("accounts") or {}).items():
+        if not isinstance(a, dict):
+            continue
+        sec = str(a.get("sec_uid") or "").strip()
+        if not sec:
+            continue
+        st_name = str(a.get("status") or "").strip()
+        if want and st_name not in want:
+            continue
+        out.append((_newcheck_at_ts(uid), str(uid), sec,
+                    str(a.get("nickname") or uid), st_name))
+    out.sort(key=lambda x: (x[0], x[1]))
+    return [(uid, sec, nick, st) for (_at, uid, sec, nick, st) in out]
+
+
+def newcheck_worker(statuses=None, limit=0):
+    """后台批量检测「有没有新作品」。
+
+    每个号只打**一次** aweme/post（第一页 18 条）：拿到每条作品的 ID 和时间，
+    和「已下载 ID 全集」（DouK 下载记录 + 追更明细）比 —— 本地 works 只有日期，
+    同一天发两条时分不出来，必须按 ID 判（口径同追更 `is_known()`）。
+    """
+    error = ""
+    try:
+        load_data()
+        load_user_data()
+        _newcheck_ensure()
+        items = _newcheck_targets(statuses)
+        total_all = len(items)
+        lim = int(limit or 0)
+        if lim > 0:
+            items = items[:lim]
+        # 已下载 ID 全集：DouK 的 download_data（4 万条）+ 追更明细。
+        # 这里读一次就够 —— 检测跑几分钟，中途新增的作品本来也不该算「旧」。
+        try:
+            known = set(WC.douk_id_set()) | set(WC.watch_downloaded_ids())
+        except Exception:
+            known = set()
+        with _NEWCHECK_LOCK:
+            NEWCHECK_STATE.update(running=True, done=0, total=len(items), stop=False,
+                                  new=0, same=0, empty=0, fail=0, error="",
+                                  last_error="", pausing=False,
+                                  statuses=[str(x) for x in (statuses or ()) if str(x)],
+                                  skipped=max(0, total_all - len(items)),
+                                  started=time.strftime("%Y-%m-%d %H:%M:%S"), finished="")
+        counts = {"new": 0, "same": 0, "empty": 0, "fail": 0}
+        consec = 0
+        for i, (uid, sec, nick, st_name) in enumerate(items, 1):
+            with _NEWCHECK_LOCK:
+                if NEWCHECK_STATE.get("stop"):
+                    error = "已手动停止"
+                    break
+            res = _LATEST_HELPER.call({"uid": uid, "sec_uid": sec, "items": True}, timeout=45)
+            page, cnt, dead, empty, err = [], None, False, False, ""
+            if not res:
+                err = "查询进程没响应（Python312 / 下载器 lib 是否还在？）"
+            elif res.get("ids"):
+                ids = [str(x) for x in (res.get("ids") or [])]
+                cts = [int(x or 0) for x in (res.get("cts") or [])]
+                page = [{"id": aid, "ct": (cts[j] if j < len(cts) else 0)}
+                        for j, aid in enumerate(ids)]
+                cnt = res.get("aweme_count")
+            else:
+                cnt = res.get("aweme_count")
+                dead = bool(res.get("dead"))
+                empty = bool(res.get("empty"))
+                err = "" if res.get("ok") else (res.get("error") or "查不到")
+                if res.get("ok") and not err and cnt is None:
+                    err = ""
+            works = ((CACHE.get("accounts") or {}).get(uid) or {}).get("works") or []
+            r = NC.classify(page, NC.local_of(works), known, cnt,
+                            dead=dead, empty=empty, err=err, status=st_name,
+                            page_size=NEWCHECK_PAGE_SIZE)
+            rec = {"uid": uid, "nickname": nick, "status": st_name,
+                   "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            rec.update(r)
+            with _NEWCHECK_LOCK:
+                _NEWCHECK_CACHE[uid] = rec
+                counts[r["kind"]] = counts.get(r["kind"], 0) + 1
+                NEWCHECK_STATE.update(done=i, new=counts["new"], same=counts["same"],
+                                      empty=counts["empty"], fail=counts["fail"])
+                if r["kind"] == NC.KIND_FAIL:
+                    NEWCHECK_STATE["last_error"] = "%s：%s" % (nick, r.get("reason") or "查不到")
+            # 连续「没查到」才像被风控；「没作品 / 已失效」是正常结论，不记连续失败
+            if r["kind"] == NC.KIND_FAIL and not dead and not empty:
+                consec += 1
+            else:
+                consec = 0
+            if i % 10 == 0:
+                _newcheck_cache_save()
+            if consec >= NEWCHECK_FAIL_BREAK:
+                error = ("连续 %d 个查不到（可能是 Cookie 失效或触发风控），先停在这里；"
+                         "过一会儿再点一次会接着查" % consec)
+                break
+            time.sleep(NEWCHECK_INTERVAL * (0.88 + random.random() * 0.24))
+            # 和「查发布时间」同一套喘息节奏：每 25 个歇 30 秒
+            if (LATEST_PAUSE_EVERY and i % LATEST_PAUSE_EVERY == 0 and i < len(items)):
+                with _NEWCHECK_LOCK:
+                    NEWCHECK_STATE["pausing"] = True
+                try:
+                    for _ in range(LATEST_PAUSE_SECS):
+                        with _NEWCHECK_LOCK:
+                            if NEWCHECK_STATE.get("stop"):
+                                break
+                        time.sleep(1)
+                finally:
+                    with _NEWCHECK_LOCK:
+                        NEWCHECK_STATE["pausing"] = False
+        _newcheck_cache_save()
+    except Exception as e:
+        error = "%s: %s" % (type(e).__name__, e)
+    finally:
+        with _NEWCHECK_LOCK:
+            NEWCHECK_STATE.update(running=False, pausing=False, error=error,
+                                  finished=time.strftime("%Y-%m-%d %H:%M:%S"))
+
+
+def _newcheck_status():
+    """面板要的全部东西：进度 + 四类计数 + 明细（有更新排最前）。"""
+    _newcheck_ensure()
+    with _NEWCHECK_LOCK:
+        st = dict(NEWCHECK_STATE)
+    acc = CACHE.get("accounts") or {}
+    rows = [dict(v) for v in _NEWCHECK_CACHE.values()
+            if isinstance(v, dict) and str(v.get("uid")) in acc]
+    # 面板上的「昵称 / 状态 / 封面 / 本地作品数」用**当下**的库，不用检测那一刻的快照：
+    # 检测可能是几天前跑的，作者改了名、作品被删过，按旧快照显示只会让人更困惑。
+    # 结论（有更新 / 没更新…）仍然是检测那次的结论，旁边有「上次检测时间」。
+    for r in rows:
+        a = acc.get(str(r.get("uid"))) or {}
+        r["nickname"] = str(a.get("nickname") or r.get("nickname") or r.get("uid") or "")
+        r["status"] = str(a.get("status") or "")
+        r["cover"] = a.get("cover") or None
+        lo = NC.local_of(a.get("works") or [])
+        r["local_count"] = lo["count"]
+        r["local_latest"] = lo["latest"]
+        # 老缓存（这一版之前的检测结果）没有这些字段，补齐 —— 否则面板拿到一堆 undefined
+        for k, dv in (("kind", NC.KIND_SAME), ("new_n", 0), ("page_n", 0), ("page_full", False),
+                      ("douyin_latest", ""), ("douyin_ts", 0), ("douyin_count", None),
+                      ("method", ""), ("reason", ""), ("unban", False), ("revealed", False)):
+            r.setdefault(k, dv)
+    order = {NC.KIND_NEW: 0, NC.KIND_EMPTY: 1, NC.KIND_SAME: 2, NC.KIND_FAIL: 3}
+    rows.sort(key=lambda r: (order.get(r.get("kind"), 9),
+                             -int(r.get("new_n") or 0),
+                             str(r.get("nickname") or "")))
+    st["ok"] = True
+    st["results"] = rows
+    st["counts"] = NC.summarize(rows)
+    st["page_size"] = NEWCHECK_PAGE_SIZE
+    st["interval"] = NEWCHECK_INTERVAL
+    return st
 
 
 def dir_stats(path):
@@ -4932,6 +5148,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(st)
             return
 
+        # 新作品检测：状态（进度 + 四类计数 + 明细）
+        if path == "/api/new_check/status":
+            self._send_json(_newcheck_status())
+            return
+
         # 追更：状态（名单 + 每个作者进度 + 最近日志）
         if path == "/api/watch/status":
             self._send_json(_watch_status())
@@ -6235,6 +6456,51 @@ class Handler(BaseHTTPRequestHandler):
                                  "error": "%s: %s" % (type(e).__name__, e)})
             return
 
+        # 新作品检测：启动 / 停止
+        if path == "/api/new_check":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(length).decode("utf-8")
+                data = json.loads(body) if body else {}
+                if (data.get("action") or "start").strip() == "stop":
+                    with _NEWCHECK_LOCK:
+                        NEWCHECK_STATE["stop"] = True
+                    self._send_json({"ok": True, "stopping": True})
+                    return
+                sts = data.get("statuses")
+                if isinstance(sts, str):
+                    sts = [x for x in re.split(r"[,，;；\s]+", sts) if x]
+                if not isinstance(sts, list):
+                    sts = []
+                try:
+                    limit = int(data.get("limit") or 0)
+                except (TypeError, ValueError):
+                    limit = 0
+                # 0 = 不限（worker 里 lim<=0 就不截断）。想全量跑就选「不限」，
+                # 中途可以点停止；别的值封顶 NEWCHECK_CHUNK_MAX
+                limit = max(0, min(limit, NEWCHECK_CHUNK_MAX)) if limit else 0
+                with _NEWCHECK_LOCK:
+                    if NEWCHECK_STATE.get("running"):
+                        self._send_json({"ok": False, "already": True,
+                                         "error": "上一轮检测还在跑，先等它结束"}, 200)
+                        return
+                    if LATEST_STATE.get("running"):
+                        # 两条链路用的是同一个登录态，同时跑等于把请求密度翻倍
+                        self._send_json({"ok": False,
+                                         "error": "「查发布时间」正在跑：两边用的是同一个登录态，"
+                                                  "同时跑等于把请求密度翻倍，等它跑完（或点停止）再来"},
+                                        200)
+                        return
+                    # 抢位必须在本线程的锁里完成：放到 worker 里设 running，
+                    # 连点两次时第二发看到的还是 False，会起两个线程，请求速率翻倍
+                    NEWCHECK_STATE.update(running=True, stop=False)
+                threading.Thread(target=newcheck_worker, args=(sts, limit), daemon=True).start()
+                self._send_json({"ok": True, "statuses": sts, "limit": limit,
+                                 "interval": NEWCHECK_INTERVAL})
+            except Exception as e:
+                self._send_json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 500)
+            return
+
         # 启动 / 停止「批量联网查最新作品发布时间」的后台任务
         if path == "/api/latest_refresh":
             try:
@@ -6831,6 +7097,7 @@ class LatestHelper:
 
 _LATEST_HELPER = LatestHelper(os.path.join(SCRIPT_DIR, "latest_helper.py"))
 _latest_cache_load()      # 启动先把上次联网查到的读进内存
+_newcheck_ensure()        # 新作品检测的上一次结果（重启后打开面板还能看到上一批）
 
 
 def fetch_latest_online(uid, sec_uid):

@@ -6,9 +6,9 @@
     <meta name="theme-color" content="#f7f8fa">
     <title>抖音下载浏览器</title>
     <!-- 标签页图标：纯黑抖音音符。SVG 优先（矢量最清晰），ICO 给不认 SVG 的老浏览器兜底 -->
-    <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261115c185">
-    <link rel="icon" type="image/x-icon" href="favicon.ico?v=20261115c185">
-    <link rel="stylesheet" href="style.css?v=20261115c185">
+    <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261115c189">
+    <link rel="icon" type="image/x-icon" href="favicon.ico?v=20261115c189">
+    <link rel="stylesheet" href="style.css?v=20261115c189">
 </head>
 <body>
     <!-- 顶栏 -->
@@ -892,6 +892,39 @@
                     </div>
                 </div>
 
+                <!-- ===== 新作品检测（2026-11-18）：和「获取资料 / 数作品 / 查发布时间」完全分开的一块 =====
+                     用途：批量看「我选的这些号有没有新作品」，和本地最新对比；没作品就没有最新可言。
+                     典型用法：范围勾「禁言/封号」→ 检测解封了没有、解封之后更新了没有。 -->
+                <div class="nc-panel" id="ncPanel">
+                    <div class="nc-head">
+                        <span class="nc-title">🆕 新作品检测</span>
+                        <span class="nc-sub" id="ncSub">选范围 → 开始检测（和本地最新对比，分有更新 / 没更新 / 没作品）</span>
+                        <span class="nc-spacer"></span>
+                        <select id="ncLimit" class="batch-opt-select" title="这一轮检测多少个账号（每个约 3.5 秒，每 25 个停 30 秒）">
+                            <option value="50">单轮 50</option>
+                            <option value="200">单轮 200</option>
+                            <option value="600">单轮 600</option>
+                            <option value="0">不限（跑完为止，可能很久）</option>
+                        </select>
+                        <span class="nc-view" id="ncViewBtns">
+                            <button class="btn btn-mini active" data-ncv="table" onclick="ncSetView('table')" title="横栏：一行一位作者，信息最全">横栏</button>
+                            <button class="btn btn-mini" data-ncv="card" onclick="ncSetView('card')" title="卡片：带封面，一眼看是谁">卡片</button>
+                        </span>
+                        <button class="btn btn-primary" id="ncRunBtn" onclick="ncStart()">开始检测</button>
+                        <button class="btn hidden" id="ncStopBtn" onclick="ncStop()">停止</button>
+                    </div>
+                    <div class="nc-scope">
+                        <span class="nc-scope-label">范围</span>
+                        <div class="nc-chips" id="ncStatusChips"></div>
+                        <span class="nc-scope-hint">不勾 = 全部（有 SEC_UID 的号）。想查解封就只勾「禁言/封号」</span>
+                    </div>
+                    <div class="nc-filters" id="ncFilters"></div>
+                    <div class="nc-body" id="ncBody">
+                        <div class="nc-empty">还没检测过 —— 选好范围，点「开始检测」。<br>
+                            每个号只打一次接口，拿主页第一页作品和本地已下载的作品比，不会下载任何东西。</div>
+                    </div>
+                </div>
+
                 <div class="batch-summary hidden" id="batchSummary"></div>
 
                 <div class="batch-pane" id="paneConflict">
@@ -1068,6 +1101,6 @@
     <!-- 致命错误提示（脚本报错时显示，平时隐藏） -->
     <div class="fatal-bar hidden" id="fatalBar"></div>
 
-    <script src="app.js?v=20261115c185"></script>
+    <script src="app.js?v=20261115c189"></script>
 </body>
 </html>

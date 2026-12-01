@@ -12,6 +12,10 @@ UIFID 头 + a_bogus 签名 + 浏览器 TLS 指纹。a_bogus 和 curl_cffi 都是
     输出 {"ok": true, "uid": "...", "latest": "2026-10-28 16:08", "ts": 1793000000}
      或  {"ok": false, "uid": "...", "error": "..."}
 
+`items: true`（2026-11-18 加，新作品检测用）：除了 latest/ts，再带回**第一页每条作品的
+`ids` 和 `cts`**，以及抖音对外可见的作品数 `aweme_count` —— 判「有没有新作品」必须拿
+作品 ID 去和已下载 ID 全集硬比（本地 works 只有日期，同一天发两条时分不出来）。
+
 复用 fetch_favorites.py 里已经跑通的签名链路（ABogus + curl_cffi + 下载器 cookie），
 不重复造轮子。
 """
@@ -55,6 +59,32 @@ def main():
         if not sec:
             print(json.dumps({"ok": False, "uid": uid, "error": "没有 SEC_UID"}, ensure_ascii=False),
                   flush=True)
+            continue
+        if req.get("items"):
+            # 新作品检测：整页 ID + 时间 + 抖音作品数，一次请求带回来
+            page, perr = ff.fetch_author_page(cr, ab, ck, bi, sec)
+            cnt = ff.public_aweme_count(sec)
+            cts = [int(p.get("ct") or 0) for p in page]
+            ts = max(cts) if cts else 0
+            out = {"ok": not perr, "uid": uid, "error": perr or "",
+                   "latest": (datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else ""),
+                   "ts": ts, "ids": [p["id"] for p in page], "cts": cts,
+                   "aweme_count": cnt if isinstance(cnt, int) else None}
+            if not page and not perr:
+                # 和下面的单条查询同样的分口径：作品数为 0 = 真没作品；
+                # -1 = sec_uid 已失效；>0 = 有作品却返回空，才像被风控
+                if cnt == 0:
+                    out["empty"] = True
+                    out["error"] = "抖音上这个号的作品对外不可见（公开作品数为 0）"
+                elif cnt == -1:
+                    out["dead"] = True
+                    out["error"] = "SEC_UID 已失效（账号注销或换了号），需要重新补 SEC_UID"
+                elif isinstance(cnt, int) and cnt > 0:
+                    out["error"] = ("主页有 %d 个公开作品但接口返回空列表，可能被风控挡了，"
+                                    "过一会儿再试" % cnt)
+                else:
+                    out["error"] = "接口没返回作品（可能私密/无作品/被限流）"
+            print(json.dumps(out, ensure_ascii=False), flush=True)
             continue
         try:
             latest = ff.fetch_author_latest(cr, ab, ck, bi, sec)

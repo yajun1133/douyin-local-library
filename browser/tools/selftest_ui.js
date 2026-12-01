@@ -66,7 +66,8 @@ try {
     // 顶层 const / let 不会挂到 vm 的全局对象上，追加一行把它们交出来给测试用
     const EXPORTS = '\n;globalThis.__t = { uiFields, state, previewRowHtml, ndAuthorHead, ndCard,'
         + ' altSortedGroups, authorCardHtml, authorRowHtml, wvRenderTable, uiFieldsSectionHtml,'
-        + ' uiToggleField, uiSaveFields, wvRenderAccounts, queueState, renderQueue };';
+        + ' uiToggleField, uiSaveFields, wvRenderAccounts, queueState, renderQueue,'
+        + ' ncState, ncRender, ncRenderChips, ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
     console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
@@ -328,6 +329,73 @@ chk('设置里关掉追更标记 → 一行都不标',
         return off;
     })(), '');
 sandbox.document.getElementById = prevGetById;
+
+console.log('\n[11] 新作品检测：四类分栏 + 横栏/卡片两种视图 + 疑似解封标记');
+// 2026-11-18 用户要求：「扫完之后把作者列在下面并分好类：有更新/没作品/没更新，
+// 列成一个横栏可以让我点击切换类（类似追更那边的样式），也要横栏和卡片两种」。
+const ncEls = {};
+['ncBody', 'ncFilters', 'ncSub', 'ncRunBtn', 'ncStopBtn', 'ncViewBtns', 'ncStatusChips']
+    .forEach((id) => { ncEls[id] = el(); });
+const prevGet2 = sandbox.document.getElementById;
+sandbox.document.getElementById = (id) => ncEls[id] || prevGet2(id);
+const ncRows = [
+    { uid: 'n1', nickname: '解封的号', status: '禁言/封号', kind: 'new', new_n: 4, page_n: 18,
+      page_full: false, douyin_latest: '2026-11-18 09:09', douyin_count: 401,
+      local_latest: '2026-11-17', local_count: 391, method: 'id', reason: '', unban: true },
+    { uid: 'n2', nickname: '没啥新的', status: '正常', kind: 'same', new_n: 0, page_n: 18,
+      page_full: false, douyin_latest: '2026-11-17 21:36', douyin_count: 26,
+      local_latest: '2026-11-17', local_count: 43, method: 'id', reason: '', unban: false },
+    { uid: 'n3', nickname: '真没作品', status: '禁言/封号', kind: 'empty', new_n: 0, page_n: 0,
+      page_full: false, douyin_latest: '', douyin_count: 0,
+      local_latest: '2026-03-27', local_count: 63, method: '', reason: '抖音上没有公开作品', unban: false },
+    { uid: 'n5', nickname: '转公开了', status: '私密账号', kind: 'new', new_n: 3, page_n: 3,
+      page_full: false, douyin_latest: '2026-11-17 22:42', douyin_count: 3,
+      local_latest: '2025-08-31', local_count: 1030, method: 'id', reason: '', unban: false,
+      revealed: true },
+    { uid: 'n4', nickname: '查不到', status: '正常', kind: 'fail', new_n: 0, page_n: 0,
+      page_full: false, douyin_latest: '', douyin_count: null,
+      local_latest: '2026-01-02', local_count: 8, method: '', reason: 'HTTP 444', unban: false },
+];
+T.ncState.data = { results: ncRows, running: false, finished: '2026-11-18 16:30:00',
+    counts: { new: 2, same: 1, empty: 1, fail: 1, total: 5 }, error: '' };
+T.ncState.view = 'table';
+T.ncState.filter = 'all';
+sandbox.document.getElementById('ncBody').innerHTML = '';
+T.ncRender();
+const ncHtml = ncEls.ncBody.innerHTML || '';
+chk('横栏：四类结论都画出来了',
+    ncHtml.indexOf('有更新 +4') >= 0 && ncHtml.indexOf('没更新') >= 0
+    && ncHtml.indexOf('没作品') >= 0 && ncHtml.indexOf('没查到') >= 0, '');
+chk('横栏：抖音 / 本地两侧数字都在',
+    ncHtml.indexOf('11-18 09:09') >= 0 && ncHtml.indexOf('· 401 个') >= 0
+    && ncHtml.indexOf('· 391 个') >= 0, '');
+chk('禁言/封号的号扫到新作品 → 标「疑似解封」', ncHtml.indexOf('疑似解封') >= 0, '');
+chk('私密账号扫到新作品 → 标「已转公开」（和解封分开）', ncHtml.indexOf('已转公开') >= 0, '');
+chk('「已转公开」不误标成解封',
+    ncHtml.indexOf('n5') >= 0 && (ncHtml.match(/疑似解封/g) || []).length === 1,
+    (ncHtml.match(/疑似解封/g) || []).length);
+chk('筛选按钮带四类计数', (ncEls.ncFilters.innerHTML || '').indexOf('wf-n">2<') >= 0,
+    ncEls.ncFilters.innerHTML);
+T.ncSetFilter('new');
+chk('切到「有更新」只剩那两位',
+    (ncEls.ncBody.innerHTML.match(/data-uid="/g) || []).length === 2,
+    (ncEls.ncBody.innerHTML.match(/data-uid="/g) || []).length);
+T.ncSetView('card');
+const ncCardHtmlStr = ncEls.ncBody.innerHTML || '';
+chk('卡片视图：出 .nc-card 且带徽章', ncCardHtmlStr.indexOf('nc-card') >= 0
+    && ncCardHtmlStr.indexOf('有更新 +4') >= 0, '');
+T.ncSetFilter('all');
+T.ncSetView('table');
+T.ncState.data = { results: [], running: true, done: 3, total: 10, counts: { new: 1, same: 2, empty: 0, fail: 0 } };
+T.ncRender();
+chk('检测中：头部显示进度', String(ncEls.ncSub.textContent || '').indexOf('检测中 3/10') >= 0,
+    ncEls.ncSub.textContent);
+chk('检测中：开始按钮锁住', ncEls.ncRunBtn.disabled === true, ncEls.ncRunBtn.disabled);
+ncEls.ncStatusChips.innerHTML = '';
+T.ncRenderChips();
+chk('范围 chip 都画出来了', (ncEls.ncStatusChips.innerHTML || '').indexOf('禁言/封号') >= 0,
+    ncEls.ncStatusChips.innerHTML);
+sandbox.document.getElementById = prevGet2;
 
 console.log('\n========================');
 if (FAIL.length) {

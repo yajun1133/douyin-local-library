@@ -239,6 +239,8 @@ workKindOf(w)    // 按动图段数归类：1 段 → live_single，≥2 段 →
 | `/api/latest_work` | GET | `uid` | 联网查这位作者**最新一条作品的发布时间**（登录态 + a_bogus 签名打 `aweme/post`，3.12 子进程 `latest_helper.py`）→ `{ok, uid, latest:"YYYY-MM-DD HH:MM", at}`；查不到时 `{ok:false, empty, error}`，`empty:true` = 对方根本没有公开作品（不是失败）。结果落 `data/latest_work.json` |
 | `/api/latest_refresh` | POST | `{action:start\|stop, limit, force?}` | 后台批量查发布时间（`latest_worker`：3.5s±jitter、≤100/轮、**每 25 个停 30 秒**、连续 8 个失败熔断、7 天内查过的跳过；`force:true` 忽略 TTL 全量重查） |
 | `/api/latest_status` | GET | — | `{running, done, total, succeeded, failed, empty, dead, skipped, pausing, error, last_error, cached, ttl_days}`；`empty` = 无公开作品、`dead` = SEC_UID 已失效（两者都不计失败、不进熔断），`pausing` = 正在那 30 秒空档里，`last_error` = 最近一个真失败账号的「昵称：原因」 |
+| `/api/new_check` | POST | `{action:start\|stop, statuses?:[], limit?}` | 新作品检测：start 起后台线程（`newcheck_worker`），`statuses` 为空 = 全部有 SEC_UID 的号，`limit` 为空/0 = 单轮上限 600。**「查发布时间」在跑时拒绝启动**（同一个登录态，同时跑等于请求密度翻倍）。start 抢位在本线程锁内完成，连点两次不会起两个线程 |
+| `/api/new_check/status` | GET | — | `{running, done, total, new, same, empty, fail, error, last_error, pausing, started, finished, counts{}, results[]}`；`results[]` 每行 `{uid, nickname, status, cover, kind, new_n, page_n, page_full, douyin_latest, douyin_ts, douyin_count, local_latest, local_count, method, reason, unban, revealed, at}`，`kind` 四选一 `new/same/empty/fail`。昵称/状态/封面/本地作品数按**当下**的库刷新，结论仍是检测那次算的 |
 | `/api/fetch_profile` | POST | `{sec_uid?, uid?}`（给一个就够，优先 uid） | 先走**登录态** `profile/other`（`profile_helper.py` 常驻 3.12 子进程）→ `{ok, uid, sec_uid, nickname, douyin_id, signature, follower_count, aweme_count, source:'login'}`；失败降级公开接口 → `source:'public'` + `partial:true`（拿不到简介）。`sec_uid` 支持整条主页网址（`norm_sec_uid()` 抽纯 id） |
 | `/api/batch_profile` | POST | `{action: start\|stop, fields?, skip_status?, order?}` | 启动/停止「批量获取资料」后台任务。`fields` 要写哪些字段（默认全部 `nickname/douyin_id/signature`，传空数组会回落成全选）；`skip_status` 跳过哪些状态的账号（默认 `["禁言/封号","注销"]`，可选值限 `BATCH_SKIPPABLE`）；`order` 排序（`added` 默认/`added_asc`/`work_count`/`latest`/`earliest`/`nickname`）。已在跑时再 start 返回 409 + `already:true`；结果落盘 `batch_result.json` |
 | `/api/batch_preview` | POST | 同上三个参数 | 按设置**预演**：返回 `{all, total, skipped, statuses, options}`，不真跑。前端用它显示「共 N 个 · 本次将获取 M 个（跳过 K 个）」 |
@@ -824,6 +826,15 @@ PY="C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.ex
 
 > 2026-11-04 整理：这一节长期超出「只留 10 条」的容量，改成按时间倒序保留近期改动。
 > 更早的逐版本明细在 `本地 _archive/ 下的历史详述（含真实账号信息，未随仓库发布）` 的「附录：文档更新记录」。
+
+- **2026-11-18 批量获取资料里加「新作品检测」：一次接口判 有更新 / 没更新 / 没作品 / 没查到**
+  ① **为什么单独做一块**：原来那三颗按钮（开始获取 / 数作品 / 查发布时间）都不是回答「这个号有没有本地还没有的作品」。数作品只给一个数字、查发布时间只给一个时间，还得自己跟本地比；而用户真正要做的是「挑一批号（比如禁言/封号那 205 个）看看谁解封了、谁复更了」。
+  ② **一个号只打一次**：`aweme/post` 第一页（18 条）拿到 `aweme_id` + `create_time`，再顺手读一次公开接口的 `aweme_count`。**判新靠 ID 不靠日期** —— data.json 的 works 只有「年-月-日」，同一天发两条时分不出来（和追更 `is_known()` 同一个理由）；已下载 ID 全集 = `WC.douk_id_set() | WC.watch_downloaded_ids()`（DouK 的 4 万条 + 追更明细）。只有两个来源都读不到时才退回按日期判，并在 `method="date"` 上标明。
+  ③ **分类口径（四类，不是三类）**：`new` 有更新（第一页里有本地没有的，`page_full` = 整页都新，说明更早的还没翻到）/ `same` 没更新 / `empty` 没作品（`aweme_count == 0`，封号/私密/清空）/ `fail` 没查到（HTTP 错、SEC_UID 失效、主页有作品却返回空 = 像被风控）。**「没作品」和「没查到」必须分开**，否则一拨私密号会被当成被限流、直接把熔断打崩（追更那边 `latest_helper.py` 的 empty/dead 也是这个道理）。判定逻辑全在 `src/newcheck.py`（纯函数、不联网），`tools/selftest_newcheck.py` 直接 import 跑用例。
+  ④ **两个「恢复」信号分开**：本地状态是「禁言/封号」或「注销」、这次却扫到新作品的，挂粉色「疑似解封」（`unban`）；本地标着「私密账号」却又公开了新作品的，挂蓝色「已转公开」（`revealed`）—— 解封 ≠ 转公开，混成一个标签说不清。**都不自动改状态** —— 那是用户自己的标注，只提示。封号号「主页作品数还挂着、接口全挡着」的那种，`reason` 里直接写「多半还没解封」。
+  ⑤ **界面**：`#batchView` 里独立一张卡（`#ncPanel`）。范围 = 状态 chip 多选（不勾 = 全部）+ 单轮上限下拉（50/200/600/不限）+ 开始/停止；下面是「全部 / 有更新 / 没更新 / 没作品 / 没查到」胶囊（带计数，样式复用 `.work-filter-btn` + `.wf-n`，和追更同源），**横栏/卡片两种视图**（存 `localStorage.ncView`）。行/卡点一下直接进作者详情页。
+  ⑥ **节奏**：照抄「查发布时间」——3.5 秒/个 ±12% 抖动、每 25 个停 30 秒、连续 8 个「没查到」熔断、单轮默认 200（最多 600）。全程只读接口，**不下载任何东西**。
+  ⑦ **验证**：`tools/selftest_newcheck.py` 新增（27 项：ID 判新 / 整页全新 / 无 ID 账本时按日期 / 四类分口 / 疑似解封 / 计数）；`tools/selftest_ui.js` 新增 `[11]`（四类分栏、两侧数字、疑似解封、切类、卡片视图、检测中锁按钮、范围 chip）。真机跑 `禁言/封号` 3 个 + `正常` 5 个：结论与抖音现状一致（封号那批全落「没作品」，正常那批 4 个有更新）。
 
 - **2026-11-18 账号池停用「只停一秒又自己启用」真凶=两个进程抢写；成功/失败改成今日；号加备注；待下载区标「追更中」**
   ① **停用真的停不住（这次是根因，不是上次那颗按钮）**：11-17 修的是前端「按钮文字反推布尔」，但用户实测仍然一点就弹回来 —— 因为 `watch.py` 是**独立进程**，它启动时读了一份账号池放在 `AccountPool.d` 里，每查完一位作者就 `save_pool(pool.d)` **整份写回**。面板（8723）写进去的 `enabled=false` 一秒后就被这份旧副本覆盖。**修法：按字段分工合并** —— 新增 `AccountPool.save()`：先 `_read_pool_file()` 直读磁盘，把**档案字段**（`label` / `note` / `cookie` / `browser_info` / `enabled` / `added_at`）以磁盘为准接过来，**运行时计数**（`ok` / `fail` / `ok_today` / `fail_today` / `cool_until` / `ban_level` / `req_today` / `req_day` / `last_error`）保留内存值；面板新加的号补进来、移出的号（上一轮还在、这次磁盘没了）丢掉。`mark_fail` 和 `scan_round` 的 `_save()` 全部改走 `pool.save()`，不再直接写 `pool.d`。**踩过的坑：`load_pool()` 带「首次导入默认号」的副作用，合并时不能走它** —— 另开一个只读的 `_read_pool_file()`。实测：停用后连续 4 分钟、多轮落盘，`enabled` 一直是 false，请求数只涨在没停的那个号上。

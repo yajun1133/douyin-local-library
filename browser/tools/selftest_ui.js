@@ -66,7 +66,7 @@ try {
     // 顶层 const / let 不会挂到 vm 的全局对象上，追加一行把它们交出来给测试用
     const EXPORTS = '\n;globalThis.__t = { uiFields, state, previewRowHtml, ndAuthorHead, ndCard,'
         + ' altSortedGroups, authorCardHtml, authorRowHtml, wvRenderTable, uiFieldsSectionHtml,'
-        + ' uiToggleField, uiSaveFields, wvRenderAccounts };';
+        + ' uiToggleField, uiSaveFields, wvRenderAccounts, queueState, renderQueue };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
     console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
@@ -264,6 +264,70 @@ T.wvRenderAccounts({ accounts: [
 chk('全停用 → 提醒条出现', (accBox.innerHTML || '').indexOf('wv-acc-warn') >= 0, '');
 chk('停用态不再整行压透明（wv-off 不套在号池行上）',
     (accBox.innerHTML || '').indexOf('class="wv-off"') < 0, '');
+
+console.log('\n[10b] 账号池：只显示「今日成功/失败」，备注顶在左边，cookie 不外显');
+// 2026-11-18 用户口径：
+//   ① 累计 52483/0 那种数没意义 → 只看今天成没成（ok_today / fail_today）
+//   ② 每个号要有备注（「这是哪个号」），备注显示在左边；cookie 认不出人，别占位。
+T.wvRenderAccounts({ accounts: [
+    { id: 'b1', label: '下载器账号（默认）', note: '主号', enabled: true, logged_in: true,
+      sid_tail: 'f2133b', ok: 49455, fail: 0, ok_today: 1287, fail_today: 6,
+      req_today: 1300, cool_left: 0, last_error: '' },
+    { id: 'b2', label: '账号', note: '', enabled: true, logged_in: true,
+      sid_tail: '2c57c2', ok: 50000, fail: 3, ok_today: 0, fail_today: 0,
+      req_today: 0, cool_left: 0, last_error: '' },
+] });
+const accHtml2 = accBox.innerHTML || '';
+chk('「成功/失败」用的是今天的数（1287/6）', accHtml2.indexOf('>1287/6<') >= 0, '');
+chk('累计数（49455 / 50000）不再出现在表里',
+    accHtml2.indexOf('49455') < 0 && accHtml2.indexOf('50000') < 0, '');
+chk('表头写明是今日成功/失败', accHtml2.indexOf('今日成功 / 今日失败') >= 0, '');
+chk('有备注的号：备注顶在主位', accHtml2.indexOf('>主号</b>') >= 0, '');
+chk('备注可点（data-aact="note" 指向这个号）',
+    /data-aact="note" data-aid="b1"/.test(accHtml2), '');
+chk('没备注的号：退回 label + ✎ 提示',
+    accHtml2.indexOf('is-empty') >= 0 && accHtml2.indexOf('wv-pool-pen') >= 0, '');
+chk('cookie 末 6 位不作为可见文字（只在 title 里）',
+    accHtml2.indexOf('>…f2133b<') < 0, '');
+chk('cookie 末 6 位在 title 里还查得到', accHtml2.indexOf('…f2133b') >= 0, '');
+
+console.log('\n[10c] 待下载区：在追更的作者带「追更中」标记，且能在设置里关掉');
+// 2026-11-18 用户要求：待下载区里已经在自己追更名单上的人要能一眼看出来。
+// 追更索引来自 /api/watch/keys（`uid:xxx` / `sec:xxx` → {tier, enabled}）。
+const qels = {};
+['queueBody', 'queueSub', 'queueUndoBtn', 'queuePreviewBtn'].forEach((id) => { qels[id] = el(); });
+const prevGetById = sandbox.document.getElementById;
+sandbox.document.getElementById = (id) => qels[id] || prevGetById(id);
+T.queueState.err = '';
+T.queueState.preview = false;
+T.queueState.clearedAt = '';
+T.queueState.items = [
+    { uid: 'u-watch', nickname: '在追的作者', tags: [], in_lib: true, created: true },
+    { uid: 'u-plain', nickname: '没在追的作者', tags: [], in_lib: true, created: true },
+];
+T.queueState.watch = { 'uid:u-watch': { tier: 'boil', enabled: true } };
+T.renderQueue();
+const qHtml = qels.queueBody.innerHTML || '';
+chk('在追更的那一行带「追更中」', qHtml.indexOf('追更中') >= 0, '');
+chk('只标在追更的那一行', (qHtml.match(/queue-state wq/g) || []).length === 1,
+    (qHtml.match(/queue-state wq/g) || []).length);
+chk('标记里带档位（沸档）', qHtml.indexOf('沸档') >= 0, '');
+chk('追更已停用的显示「追更·已停」',
+    (function () {
+        T.queueState.watch = { 'uid:u-watch': { tier: 'hot', enabled: false } };
+        T.renderQueue();
+        return (qels.queueBody.innerHTML || '').indexOf('追更·已停') >= 0;
+    })(), '');
+chk('设置里关掉追更标记 → 一行都不标',
+    (function () {
+        T.uiFields.export.queueWatch = false;
+        T.queueState.watch = { 'uid:u-watch': { tier: 'boil', enabled: true } };
+        T.renderQueue();
+        const off = (qels.queueBody.innerHTML || '').indexOf('queue-state wq') < 0;
+        T.uiFields.export.queueWatch = true;
+        return off;
+    })(), '');
+sandbox.document.getElementById = prevGetById;
 
 console.log('\n========================');
 if (FAIL.length) {

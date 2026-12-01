@@ -3436,6 +3436,38 @@ def _probe_at_of(rec, gap):
     return float(npv or 0)
 
 
+def _watch_keys():
+    """追更名单的极简索引：`uid:xxx` / `sec:xxx` → {tier, enabled}。
+
+    2026-11-18 用户要求「待下载区里在追更的作者也要加标记」。待下载区用的是
+    8790 那边的数据（只有 uid / sec_uid / 昵称），拿不到追更状态，所以由这边
+    给一份最小映射；只回键和两个字段，几千个作者也就几十 KB。
+    同一个号两种键都放（uid 可能为空、sec_uid 可能为空），前端按 uid 优先匹配。
+    """
+    try:
+        watch = WC.load_watch()
+        state = WC.load_state()
+    except Exception as e:
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e), "map": {}}
+    cfg = watch.get("settings") or {}
+    sts = state.get("authors") or {}
+    out = {}
+    for a in watch.get("authors") or []:
+        uid = str(a.get("uid") or "")
+        sec = str(a.get("sec_uid") or "")
+        rec = {
+            "nickname": a.get("nickname") or "",
+            # 档位现算（和追更页同口径：名单里存的那份可能是旧版本的档位名）
+            "tier": ("fixed" if a.get("interval") else WC.tier_of(sts.get(uid) or {}, cfg)[0]),
+            "enabled": bool(a.get("enabled", True)),
+        }
+        if uid:
+            out["uid:" + uid] = rec
+        if sec:
+            out["sec:" + sec] = rec
+    return {"ok": True, "map": out}
+
+
 def _watch_status():
     watch = WC.load_watch()
     state = WC.load_state()
@@ -4905,6 +4937,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(_watch_status())
             return
 
+        # 追更：极简索引（uid / sec_uid → 是否在追更、档位）
+        # 给「待下载区」标「追更中」用：那边一次要标几十行，拉整份 status 太浪费
+        # （status 带封面、作品数、下次检查时间…几千个作者就是几十万字节）。
+        if path == "/api/watch/keys":
+            self._send_json(_watch_keys())
+            return
+
         # 追更：逐条下载明细（主界面「累计追更下载」点开就是它，观感照「新下载」）
         # since：按**下载落盘时间**过滤（秒），和 /api/new_downloads 同一套口径，
         # 用户在「仅追更下载」上切「今天/近 3 天」用的就是它
@@ -6162,6 +6201,9 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json(WC.pool_remove(data.get("id")))
                 elif act == "account_toggle":
                     self._send_json(WC.pool_toggle(data.get("id"), data.get("enabled", True)))
+                elif act == "account_note":
+                    # 备注（「这是哪个号」）：只改 note，不动 cookie / 启停
+                    self._send_json(WC.pool_set_note(data.get("id"), data.get("note")))
                 elif act == "account_sync":
                     self._send_json(WC.pool_sync_downloader())
                 elif act == "remove":

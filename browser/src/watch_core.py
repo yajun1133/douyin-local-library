@@ -1178,11 +1178,40 @@ def _new_account(label, cookie, browser_info=None, aid=None):
     aid = aid or "acc%d" % int(time.time() * 1000 % 100000000)
     return {
         "id": aid, "label": str(label or "").strip() or "账号",
+        # note = 用户自己写的备注（2026-11-18 用户要求：「cookie 我认不出来」）。
+        # label 是添加时给的通用名（下载器账号（默认）/ 账号），note 才是「这是哪个号」。
+        "note": "",
         "cookie": ck, "browser_info": browser_info or {},
         "added_at": now_str(), "enabled": True,
-        "ok": 0, "fail": 0, "cool_until": 0, "ban_level": 0,
+        # ok / fail 是**累计**（只在内部算连续失败、判断要不要歇），面板不给看；
+        # 面板看的是 ok_today / fail_today：每天 0 点归零，跟 req_today 同一个口径。
+        "ok": 0, "fail": 0, "ok_today": 0, "fail_today": 0,
+        "cool_until": 0, "ban_level": 0,
         "req_today": 0, "req_day": "", "last_error": "",
     }
+
+
+# 账号身上有两类字段，谁写的谁说了算（见 AccountPool.save 的注释）：
+# 档案字段 —— 只有面板会改，扫描进程必须以磁盘为准，否则会把「停用」冲掉；
+# 其余（ok / fail / ok_today / fail_today / cool_until / ban_level / req_today /
+# req_day / last_error）是运行时计数，只有扫描进程会改，合并时一律保留内存里的。
+POOL_PROFILE_KEYS = ("label", "note", "cookie", "browser_info", "enabled", "added_at")
+
+
+def _read_pool_file():
+    """只读文件，原样返回（不补默认号、不落盘）。
+
+    `load_pool()` 带「第一次用把下载器登录态导进来」的副作用，合并时不能走它 ——
+    那会在扫描进程里凭空造出一个 default 号。
+    """
+    d = _read_json(ACCOUNTS_FILE, {})
+    if not isinstance(d, dict):
+        d = {}
+    accs = d.get("accounts")
+    if not isinstance(accs, list):
+        accs = []
+    d["accounts"] = [a for a in accs if isinstance(a, dict)]
+    return d
 
 
 def load_pool():
@@ -1192,13 +1221,8 @@ def load_pool():
     早期版本每次调用现造一个时间戳 id，结果面板上「停用 / 移出」按 id 找不到它 ——
     因为两次调用生成的 id 根本不是同一个。
     """
-    d = _read_json(ACCOUNTS_FILE, {})
-    if not isinstance(d, dict):
-        d = {}
-    accs = d.get("accounts")
-    if not isinstance(accs, list):
-        accs = []
-    accs = [a for a in accs if isinstance(a, dict)]
+    d = _read_pool_file()
+    accs = d["accounts"]
     # imported 标记：用户把号全删干净后，别再自作聪明把默认号塞回去
     if not accs and not d.get("imported"):
         st = _read_json(paths.DOWNLOADER_SETTINGS, {})
@@ -1226,16 +1250,22 @@ def pool_summary():
     for a in d.get("accounts") or []:
         ck = a.get("cookie") or {}
         sid = str(ck.get("sessionid") or ck.get("sessionid_ss") or "")
+        same_day = a.get("req_day") == day
         out.append({
             "id": a.get("id") or "",
             "label": a.get("label") or "",
+            # 备注：用户自己填的「这是哪个号」。空 = 还没填，界面回落到 label。
+            "note": str(a.get("note") or ""),
             "enabled": bool(a.get("enabled", True)),
             "logged_in": bool(sid),
             "sid_tail": sid[-6:] if sid else "",
+            # 累计值只给内部用（判连续失败），面板不再展示：用户要的是「今天成没成」
             "ok": int(a.get("ok") or 0),
             "fail": int(a.get("fail") or 0),
+            "ok_today": int(a.get("ok_today") or 0) if same_day else 0,
+            "fail_today": int(a.get("fail_today") or 0) if same_day else 0,
             "cool_left": max(0, int(float(a.get("cool_until") or 0) - now)),
-            "req_today": int(a.get("req_today") or 0) if a.get("req_day") == day else 0,
+            "req_today": int(a.get("req_today") or 0) if same_day else 0,
             "last_error": str(a.get("last_error") or "")[:60],
         })
     return out
@@ -1250,6 +1280,8 @@ def pool_add(label, cookie):
         if (a.get("cookie") or {}).get("sessionid") == ck.get("sessionid"):
             return {"ok": False, "error": "这个号已经在池子里了"}
     a = _new_account(label, ck)
+    # 添加时填的那一栏就是「这是哪个号」，直接当备注（label 只作内部默认名）
+    a["note"] = str(label or "").strip()[:40]
     d["accounts"].append(a)
     save_pool(d)
     return {"ok": True, "id": a["id"], "accounts": pool_summary()}
@@ -1298,12 +1330,31 @@ def pool_toggle(aid, enabled):
     return {"ok": False, "error": "没找到这个号"}
 
 
+def pool_set_note(aid, note):
+    """改备注（「这是哪个号」）。
+
+    只动 note 一个字段，不碰 cookie / enabled —— 面板上的操作不该有副作用。
+    扫描进程那边 AccountPool.save() 会把 note 当档案字段从磁盘捡回去，
+    所以改完备注不用重启追更进程。
+    """
+    note = str(note or "").strip()[:40]
+    d = load_pool()
+    for a in d["accounts"]:
+        if str(a.get("id")) == str(aid):
+            a["note"] = note
+            save_pool(d)
+            return {"ok": True, "note": note, "accounts": pool_summary()}
+    return {"ok": False, "error": "没找到这个号"}
+
+
 class AccountPool(object):
     """当前用哪个号、失败怎么换、换到谁。"""
 
     def __init__(self):
         self.d = load_pool()
         self.i = 0
+        # 上一次落盘时磁盘上有哪些号（用来识别「面板把它移出了」，见 save()）
+        self._seen = {str(a.get("id")) for a in self.accounts}
         self.reset_day()
 
     @property
@@ -1317,8 +1368,55 @@ class AccountPool(object):
             if a.get("req_day") != day:
                 a["req_day"] = day
                 a["req_today"] = 0
+                a["ok_today"] = 0
+                a["fail_today"] = 0
                 changed = True
         return changed
+
+    def save(self):
+        """把计数器落盘，同时把面板刚改的「档案字段」接过来。
+
+        为什么必须合并（2026-11-18 用户报「点了停用只停一秒又自己启用」）：
+        watch.py 是**独立进程**，它手里的账号池是启动那一刻读的。面板（8723）点
+        「停用」把 enabled 写成 false，扫描进程下一轮 _save() 把整份旧副本写回去，
+        于是「停用」一秒就没了 —— 上一版只改了按钮的目标状态，没碰这个进程隔离问题，
+        所以看着像没修好。
+
+        现在按字段分工：磁盘的档案字段（enabled / label / note / cookie）为准，
+        内存的运行时计数（ok / fail / cool_until / req_today…）为准；
+        面板新加或移出的号也在这一步对齐，不用重启进程。
+        """
+        disk = _read_pool_file()
+        by_id = {str(a.get("id")): a for a in disk.get("accounts") or []}
+        merged = []
+        for a in self.accounts:
+            aid = str(a.get("id"))
+            src = by_id.get(aid)
+            if src is None:
+                # 磁盘上已经没有了 = 面板把它移出了。上一轮还在、这次没了，才认；
+                # 从没在磁盘上出现过（本进程 load_pool 现造的号）则保留，先落一次盘。
+                if aid in self._seen:
+                    continue
+            else:
+                for k in POOL_PROFILE_KEYS:
+                    if k in src:
+                        a[k] = src[k]
+            merged.append(a)
+        # 面板新加的号（本进程还没见过）：原样带进来，下一轮就会用它
+        have = {str(x.get("id")) for x in merged}
+        for a in disk.get("accounts") or []:
+            if str(a.get("id")) not in have:
+                merged.append(a)
+        d = dict(disk)
+        d["accounts"] = merged
+        self.d = d
+        self._seen = set(by_id) | {str(x.get("id")) for x in merged}
+        # i 是「首选号」的下标，列表换了长度要夹一下，别指到外面去
+        if merged:
+            self.i = max(0, min(int(self.i or 0), len(merged) - 1))
+        else:
+            self.i = 0
+        save_pool(d)
 
     def usable(self, now=None):
         now = now or time.time()
@@ -1374,7 +1472,8 @@ class AccountPool(object):
             return False
         nxt = min(cands, key=lambda x: int(x.get("req_today") or 0))
         self.i = self.accounts.index(nxt)
-        log("⇄ 换号 → %s（%s）" % (nxt.get("label") or nxt.get("id"), why or "上一个号失败"))
+        log("⇄ 换号 → %s（%s）" % (nxt.get("note") or nxt.get("label") or nxt.get("id"),
+                                   why or "上一个号失败"))
         return True
 
     def mark_ok(self):
@@ -1382,6 +1481,7 @@ class AccountPool(object):
         if not a:
             return
         a["ok"] = int(a.get("ok") or 0) + 1
+        a["ok_today"] = int(a.get("ok_today") or 0) + 1
         a["fail"] = 0
         a["ban_level"] = 0
 
@@ -1391,6 +1491,7 @@ class AccountPool(object):
         if not a:
             return
         a["fail"] = int(a.get("fail") or 0) + 1
+        a["fail_today"] = int(a.get("fail_today") or 0) + 1
         a["last_error"] = str(why or "")[:120]
         if a["fail"] >= 2:
             base = float(ban or (cfg or {}).get("account_ban") or 300)
@@ -1399,8 +1500,8 @@ class AccountPool(object):
             a["ban_level"] = lvl + 1
             a["fail"] = 0
             log("⚠ 号「%s」连续失败，先歇 %.0f 分钟，换别的号继续"
-                % (a.get("label") or a.get("id"), base * (2 ** lvl) / 60))
-        save_pool(self.d)
+                % (a.get("note") or a.get("label") or a.get("id"), base * (2 ** lvl) / 60))
+        self.save()
 
     def snapshot(self):
         day = time.strftime("%Y-%m-%d")
@@ -2252,7 +2353,7 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
     # 常驻进程可能跨午夜：每轮先把各号的「今日请求」归零，别让昨天的账算到今天头上
     pool = getattr(dy, "pool", None)
     if pool is not None and pool.reset_day():
-        save_pool(pool.d)      # 跨天了：归零也要落盘，不然面板还显示昨天的数
+        pool.save()            # 跨天了：归零也要落盘，不然面板还显示昨天的数
     n_acc = len([a for a in (pool.accounts if pool else []) if a.get("enabled", True)]) or 1
 
     # 闸门一：冷却中 / 今日额度用完 → 一个请求都不发
@@ -2283,7 +2384,9 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
             # 根本看不出是不是一直只用一个号（2026-11-10 用户发现的）
             if pool is not None:
                 try:
-                    save_pool(pool.d)
+                    # 走 pool.save()：合并磁盘上被面板改过的「停用 / 备注 / cookie」，
+                    # 不能直接写 pool.d —— 那份是启动时的旧副本（2026-11-18）
+                    pool.save()
                 except Exception:
                     pass
 

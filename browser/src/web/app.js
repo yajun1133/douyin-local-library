@@ -7197,7 +7197,9 @@ const EXPORT_LATEST_LIST = [
 // ===== 待下载区：浏览器插件在抖音页面点「加入待下载」推过来的作者 =====
 // 数据存在本地查询服务（8790）里，和本页面同机不同端口，靠 CORS 读取。
 const QUEUE_BASE = 'http://127.0.0.1:8790';
-const queueState = { items: [], canUndo: false, preview: false, err: '', clearedAt: '' };
+// watch = 追更名单的极简索引（`uid:xxx` / `sec:xxx` → {tier, enabled}），
+// 用来给「在追更的作者」打标记（2026-11-18 用户要求，可在设置里关掉）。
+const queueState = { items: [], canUndo: false, preview: false, err: '', clearedAt: '', watch: {} };
 
 async function queueFetch(path, method) {
     const r = await fetch(QUEUE_BASE + path, { method: method || 'GET', cache: 'no-store' });
@@ -7220,6 +7222,13 @@ async function refreshQueue() {
     } catch (e) {
         queueState.err = String((e && e.message) || e);
         queueState.items = [];
+    }
+    // 追更索引单独拉：读不到就只是没有标记，不能连累待下载区本身报错
+    try {
+        const w = await (await fetch('/api/watch/keys', { cache: 'no-store' })).json();
+        queueState.watch = (w && w.ok !== false && w.map) || {};
+    } catch (e) {
+        queueState.watch = {};
     }
     renderQueue();
 }
@@ -7252,12 +7261,18 @@ function renderQueue() {
         return;
     }
 
+    const showWatch = uiOn('export', 'queueWatch');
     box.innerHTML = queueState.items.map((it) => {
         const uid = String(it.uid || '');
         const tags = (it.tags || []).map((t) => `<span class="queue-tag">${escapeHtml(t)}</span>`).join('');
         const st = it.created ? '<span class="queue-state ok">已新建主页</span>'
             : it.in_lib ? '<span class="queue-state">库里已有</span>'
             : '<span class="queue-state warn">' + escapeHtml(it.note || '未建档') + '</span>';
+        // 追更标记：uid 优先、退回 sec_uid（推送过来的条目有可能缺其中一个）
+        const wq = showWatch ? queueWatchOf(it) : null;
+        const wqTag = !wq ? '' : (wq.enabled
+            ? `<span class="queue-state wq" title="正在追更${wq.tier ? '（' + wvTierName(wq.tier) + '）' : ''}">追更中</span>`
+            : `<span class="queue-state wq off" title="在追更名单里，但现在是停用状态">追更·已停</span>`);
         const extra = queueState.preview ? `
             <div class="queue-item-sub">
                 抖音号 ${escapeHtml(it.douyin_id || '—')} ·
@@ -7270,13 +7285,25 @@ function renderQueue() {
                      title="${uid ? '点开这位作者的详情页' : ''}">
             <div class="queue-item-main">
                 <span class="queue-nick">${escapeHtml(it.nickname || it.uid || '未命名')}</span>
-                ${tags}${st}
+                ${tags}${wqTag}${st}
                 <span class="queue-time">${escapeHtml((it.added_at || '').slice(5, 16))}</span>
                 <button class="queue-del" title="从待下载区移除"
                         onclick="queueRemove(event, '${escapeHtml(uid)}', '${escapeHtml(sec)}')">×</button>
             </div>${extra}
         </div>`;
     }).join('');
+}
+
+// 档位代码 → 中文名（沸档 / 热档 / …）：术语表就一份，别另造一套
+function wvTierName(t) {
+    const f = (typeof WV_FILTERS !== 'undefined' ? WV_FILTERS : []).filter((x) => x[0] === t)[0];
+    return f ? f[1] : '';
+}
+
+// 待下载区这一条在不在追更名单里（uid 优先，其次 sec_uid）
+function queueWatchOf(it) {
+    const m = queueState.watch || {};
+    return m['uid:' + String(it.uid || '')] || m['sec:' + String(it.sec_uid || '')] || null;
 }
 
 // 点 × 时先问一句：只从待下载区移除，还是连作者主页一起删
@@ -8162,8 +8189,10 @@ const UI_FIELD_DEFS = [
         ['when', '检查时间'], ['status', '账号状态'], ['level', '等级'],
         ['freq', '更新频率'], ['tags', '标签'],
     ]],
-    ['export', '导出作者信息（预览名单）', [
+    ['export', '导出作者信息（待下载区 / 预览名单）', [
         ['tag', '标签'], ['level', '等级'], ['status', '账号状态'], ['latest', '本地保存最新'],
+        // 待下载区里「这位作者正在追更」的角标（2026-11-18 用户要求，要能关）
+        ['queueWatch', '待下载区 · 追更标记'],
     ]],
     ['newdl', '新下载页', [
         ['level', '等级'], ['freq', '更新频率'], ['status', '账号状态'], ['tags', '标签'],
@@ -8239,6 +8268,10 @@ function uiToggleField(el) {
     // 当前界面如果是作者列表，立刻按新设置重画（其它界面切过去时自然就是新的）
     if (state.view === 'authors' && view === 'authors') {
         try { renderAuthorGrid(); } catch (e) { /* 重画失败不影响设置已保存 */ }
+    }
+    // 待下载区在导出页里：标记开关改完立刻重画那一块，不用等下一次刷新
+    if (view === 'export') {
+        try { renderQueue(); } catch (e) { /* 同上 */ }
     }
     showToast(el.checked ? '已显示' : '已隐藏');
 }
@@ -11197,11 +11230,16 @@ function wvRenderAccounts(d) {
     // 账号池列表（2026-11-17 改）：右栏只有 392px，原来 5 列 + 14px 内边距必然横向溢出，
     // 「停用 / 启用」按钮被裁在滚动条外面（用户截图里就是这个现象，点不到）。
     // 现在钉死列宽、收窄内边距，一行完整落在面板里。
+    // 2026-11-18 用户要求：
+    //   ① 累计「成功/失败」（52483/0 那种数）没意义，只看今天成没成 → ok_today / fail_today；
+    //   ② 给每个号加「备注」，写清这是哪个号 —— cookie 末 6 位认不出人，别占主位，
+    //      挂到整格的 title 上（鼠标放上去能看），左边只显示备注。
     box.innerHTML = warn + '<table class="wv-tbl wv-tbl-pool"><colgroup>'
-        + '<col><col style="width:46px"><col style="width:66px"><col style="width:62px"><col style="width:86px">'
+        + '<col><col style="width:44px"><col style="width:62px"><col style="width:58px"><col style="width:86px">'
         + '</colgroup><thead><tr>' +
-        '<th>账号</th><th class="wv-num">今日</th><th class="wv-num">成功/失败</th><th>状态</th>' +
-        '<th></th></tr></thead><tbody>' +
+        '<th>账号（备注）</th><th class="wv-num" title="今天这个号发出去多少次抖音请求">今日</th>' +
+        '<th class="wv-num" title="今日成功 / 今日失败（每天 0 点归零）">成功/失败</th>' +
+        '<th>状态</th><th></th></tr></thead><tbody>' +
         list.map((a) => {
             let st;
             if (!a.logged_in) st = '<span class="wv-tag off">没有登录态</span>';
@@ -11210,19 +11248,30 @@ function wvRenderAccounts(d) {
                 st = '<span class="wv-tag off" title="' + escapeHtml(a.last_error || '') + '">歇 ' +
                      Math.ceil(a.cool_left / 60) + ' 分钟</span>';
             } else st = '<span class="wv-tag hot">可用</span>';
+            // 备注是主名字；没填就退回 label，并提示「点一下加备注」
+            const note = String(a.note || '');
+            const main = note || a.label || a.id;
+            const sub = note && a.label && a.label !== note ? a.label : '';
+            const tip = (a.label || a.id) +
+                (a.sid_tail ? ' · cookie 末 6 位 …' + a.sid_tail : '') +
+                '\n点名字改备注（写清这是哪个号，比如「主号 小A」）';
             // 停用的号整理灰、整行不压透明 —— 压了以后那颗「启用」按钮自己也是灰的，
             // 看着像不可点（2026-11-17）。
             return '<tr' + (a.enabled ? '' : ' class="wv-pool-off"') + '>' +
-                '<td class="wv-pool-name"><b>' + escapeHtml(a.label || a.id) + '</b>' +
-                    (a.sid_tail ? ' <span class="wv-tag cold" title="sessionid 末 6 位">…' +
-                                  escapeHtml(a.sid_tail) + '</span>' : '') + '</td>' +
+                '<td class="wv-pool-name" title="' + escapeHtml(tip) + '">' +
+                    '<b class="wv-pool-note' + (note ? '' : ' is-empty') +
+                        '" data-aact="note" data-aid="' + escapeHtml(a.id) + '"' +
+                        ' title="点击改备注">' + escapeHtml(main) + '</b>' +
+                    (note ? '' : '<span class="wv-pool-pen">✎</span>') +
+                    (sub ? '<div class="wv-pool-sub">' + escapeHtml(sub) + '</div>' : '') + '</td>' +
                 '<td class="wv-num">' + (a.req_today || 0) + '</td>' +
-                '<td class="wv-num">' + (a.ok || 0) + '/' + (a.fail || 0) + '</td>' +
+                '<td class="wv-num">' + (a.ok_today || 0) + '/' + (a.fail_today || 0) + '</td>' +
                 '<td>' + st + '</td>' +
                 '<td class="wv-pool-ops">' +
                     // data-next 写目标状态，别再靠按钮文字反推 —— 原来那句
                     // `enabled: btn.textContent === '停用'` 是反的，点「停用」发的是 enabled:true，
-                    // 等于什么都没做（这就是「按钮在那儿但停不掉」的原因）。
+                    // 等于什么都没做。现在服务端还会合并落盘（见 AccountPool.save），
+                    // 扫描进程不再把停用状态冲掉（2026-11-18）。
                     '<button class="btn btn-mini" data-aact="toggle" data-aid="' + escapeHtml(a.id) + '"' +
                         ' data-next="' + (a.enabled ? '0' : '1') + '"' +
                         ' title="' + (a.enabled
@@ -11312,7 +11361,9 @@ function wvBindOnce() {
     const acc = document.getElementById('wvAccBody');
     if (acc) {
         acc.addEventListener('click', (e) => {
-            const btn = e.target.closest('button[data-aact]');
+            // 备注是用 <b data-aact="note"> 点的（表格里塞第三个按钮会挤爆 392px），
+            // 所以这里捞的是任意带 data-aact 的元素，不限定 button。
+            const btn = e.target.closest('[data-aact]');
             if (!btn) return;
             const id = btn.getAttribute('data-aid');
             const act = btn.getAttribute('data-aact');
@@ -11327,6 +11378,18 @@ function wvBindOnce() {
                 wvPost({ action: 'account_toggle', id: id, enabled: next },
                        next ? ('已启用「' + nm + '」：重新参与查询')
                             : ('已停用「' + nm + '」：不再用它查抖音，随时可以再启用'));
+            }
+            if (act === 'note') {
+                // 备注：写清「这是哪个号」。cookie 认不出人，只能靠这句人话。
+                const row = ((wvState.data && wvState.data.accounts) || [])
+                    .filter((x) => String(x.id) === String(id))[0] || {};
+                const cur = String(row.note || '');
+                const v = window.prompt('给这个号写个备注（这是哪个号）\n'
+                    + '例：主号 / 小号 2 / 用来查 A 组\n留空 = 清掉备注', cur);
+                if (v === null) return;                       // 点了取消
+                if (v.trim() === cur.trim()) return;          // 没改
+                wvPost({ action: 'account_note', id: id, note: v.trim() },
+                       v.trim() ? ('备注已改：' + v.trim()) : '已清掉备注');
             }
             if (act === 'remove') {
                 if (!confirm('把这个号从账号池移出？\n（只是不再用它查询，已下载的作品不受影响）')) return;

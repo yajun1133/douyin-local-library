@@ -279,6 +279,49 @@ chk("这个号一歇，下一个请求就自动用号 2", p.current()["label"] =
 chk("只剩一个可用号时，再换也换不动（不会死循环）", p.rotate("测试") is False)
 chk("可用号只剩 1 个", len(p.usable()) == 1, len(p.usable()))
 
+print("\n[10b] 面板停用 / 备注不能被扫描进程写回来（两个进程共用一份文件）")
+# 2026-11-18 用户报「点停用只停一秒又自己启用」：watch.py 是独立进程，它手里那份账号池
+# 是启动时读的；面板写 enabled=false 之后，扫描进程下一轮整份写回，停用就没了。
+# 现在 AccountPool.save() 会先读盘、把档案字段（enabled/label/note/cookie）接过来。
+_write_pool(2)
+ps = W.AccountPool()                      # 扫描进程手里那份
+W.pool_toggle("a1", False)                # 面板点「停用」
+ps.mark_ok()                              # 扫描进程正常跑一轮
+ps.save()                                 # 落盘（scan_round 的 _save 就是这一步）
+_disk = json.load(open(W.ACCOUNTS_FILE, encoding="utf-8"))
+chk("停用状态没被冲回", [a["enabled"] for a in _disk["accounts"]] == [False, True],
+    [a["enabled"] for a in _disk["accounts"]])
+chk("扫描进程立刻不再用这个号", [a["id"] for a in ps.usable()] == ["a2"],
+    [a["id"] for a in ps.usable()])
+W.pool_set_note("a2", "小号·A组")
+ps.mark_ok()
+ps.save()
+_disk = json.load(open(W.ACCOUNTS_FILE, encoding="utf-8"))
+chk("备注没被冲掉", [a.get("note") or "" for a in _disk["accounts"]] == ["", "小号·A组"],
+    [a.get("note") for a in _disk["accounts"]])
+_a2 = [a for a in _disk["accounts"] if a["id"] == "a2"][0]
+chk("今日成功单独计数（ok_today 有值，不被累计 ok 顶掉）",
+    int(_a2.get("ok_today") or 0) >= 1 and "ok_today" in _a2,
+    [_a2.get("ok"), _a2.get("ok_today")])
+for _a in ps.accounts:
+    _a["req_day"] = "1999-01-01"
+    _a["ok_today"] = 5
+    _a["fail_today"] = 2
+ps.reset_day()
+chk("跨天归零：ok_today / fail_today / req_today 一起清",
+    all(int(a.get("ok_today") or 0) == 0 and int(a.get("fail_today") or 0) == 0
+        and int(a.get("req_today") or 0) == 0 for a in ps.accounts),
+    [(a.get("ok_today"), a.get("fail_today"), a.get("req_today")) for a in ps.accounts])
+W.pool_remove("a1")
+ps.mark_ok()
+ps.save()
+_disk = json.load(open(W.ACCOUNTS_FILE, encoding="utf-8"))
+chk("面板移出的号不会被扫描进程写回来", [a["id"] for a in _disk["accounts"]] == ["a2"],
+    [a["id"] for a in _disk["accounts"]])
+_summ = W.pool_summary()
+chk("面板拿到的号池也跟着变（只剩 1 个）", len(_summ) == 1, _summ)
+chk("备注出现在面板数据里", _summ[0]["note"] == "小号·A组", _summ[0])
+
 print("\n[15] 两个号必须交替出手（旧逻辑是「第一个用到死」）")
 _write_pool(2)
 pb = W.AccountPool()

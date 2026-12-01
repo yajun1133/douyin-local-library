@@ -4239,7 +4239,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c184';
+    content: 'v20261115c185';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -6112,6 +6112,10 @@ button.btn-primary:disabled:hover, button.btn-primary[disabled]:hover {
 .queue-state { font-size: 10.5px; padding: 0 5px; border-radius: 5px; background: #eef2f7; color: #4b5563; }
 .queue-state.ok { background: #e6f0ff; color: #1d4ed8; }
 .queue-state.warn { background: #fff4e5; color: #b45309; }
+/* 待下载区的「追更中」角标（2026-11-18）：和 ok 的蓝区分开，用绿系 ——
+   蓝是「已建档」的进度色，绿才是「正在持续跟着」的状态色。 */
+.queue-state.wq { background: #e7f7ee; color: #15803d; font-weight: 600; }
+.queue-state.wq.off { background: #f1f5f9; color: #64748b; font-weight: 500; }
 .queue-time { margin-left: auto; color: #98a0ab; font-size: 11px; flex: none; }
 .queue-item-sub { color: #7a828f; font-size: 11px; margin-top: 3px; }
 .queue-empty { padding: 10px 4px; color: #8a919c; font-size: 12px; line-height: 1.75; }
@@ -6907,6 +6911,13 @@ body.gallery-open { overflow: hidden; }
 .wv-tbl-pool th { font-size: 11px; white-space: nowrap; }
 .wv-tbl-pool td.wv-num { font-size: 11.5px; }
 .wv-tbl-pool .wv-pool-name b { font-weight: 600; word-break: break-word; }
+/* 备注（「这是哪个号」）：左边主位、可点可改。没填的时候是灰的，提示去补。 */
+.wv-tbl-pool .wv-pool-note { display: inline; cursor: pointer; border-bottom: 1px dashed transparent; }
+.wv-tbl-pool .wv-pool-note:hover { border-bottom-color: #94a3b8; }
+.wv-tbl-pool .wv-pool-note.is-empty { font-weight: 500; color: #64748b; }
+.wv-tbl-pool .wv-pool-pen { margin-left: 3px; font-size: 10px; color: #94a3b8; cursor: pointer; }
+.wv-tbl-pool .wv-pool-sub { font-size: 10px; color: #94a3b8; margin-top: 1px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wv-tbl-pool .wv-pool-name .wv-tag { font-size: 10px; padding: 1px 4px; }
 .wv-tbl-pool .wv-tag { font-size: 10.5px; padding: 2px 5px; max-width: 100%; overflow: hidden; }
 .wv-tbl-pool .wv-pool-ops { text-align: right; white-space: nowrap; }

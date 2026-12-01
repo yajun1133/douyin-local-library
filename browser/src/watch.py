@@ -341,6 +341,11 @@ def cmd_loop(args):
                 left -= int(res.get("downloaded") or 0)
                 if res.get("paused"):
                     break
+            # 额度用光提前收手：把「还有多少人没轮到」说出来。这些作者不会丢，
+            # 下一轮按「最久没查的先上」重排（which_authors_due），不会一直饿着。
+            if queue and left <= 0 and not res.get("paused"):
+                W.log("· 本轮下载额度用完（%d 条），还剩 %d 位作者没轮到，下一轮从最久没查的开始"
+                      % (int(watch["settings"].get("max_per_round") or 0), len(queue)))
             if res.get("paused"):
                 time.sleep(60)
         except KeyboardInterrupt:

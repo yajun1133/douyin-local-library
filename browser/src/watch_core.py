@@ -2328,6 +2328,15 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
             "last_ts": 0, "last_scan": "", "seen": [], "downloads": 0,
             "fails": {}, "added_at": item.get("added_at") or now_str(),
         })
+        # 这一轮的下载额度已经用光：再查下去也下不动（候选只能挂「欠着」），白白烧请求。
+        # 直接打一个**欠账**标记 + 2 分钟后重排。which_authors_due 把欠账的排在队首，
+        # 所以「这一轮没轮到」不会变成「永远轮不到」（2026-11-18 用户要求）。
+        # 探测项（停用作者的回探）不占下载名额，照常放行。
+        if budget <= 0 and not dry and not item.get("_probe"):
+            st["owed"] = int(st.get("owed") or 0) + 1
+            st["next_check"] = now + 120
+            stats["deferred"] = int(stats.get("deferred") or 0) + 1
+            continue
         # 四档节奏：按这位作者上次发作品距今多久决定下次什么时候再看。
         # 作者自带 interval（导出页选「15 分钟」这类）就用它，不再看分档。
         tier, iv = tier_of(st, cfg, now)
@@ -2703,6 +2712,7 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
 
         if not cand:
             # 没有可下的作品（正常模式：没有比基线更新的；首次全量：这一批都处理过了）
+            st.pop("owed", None)        # 这位作者这一轮处理干净了，欠账还清
             if st.get("bulk") and not dry:
                 if _bulk_next(st, cfg, nick):
                     # 这一批处理完了，但抖音那边还有更早的没翻到 —— 不能算做完
@@ -2896,8 +2906,14 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
         # 非全量模式被额度打断：这一位一条都没轮到，别让 TA 按档位睡到半小时/几小时后。
         # 2 分钟后重新排队，下一轮的额度是新的（追更一轮最多 max_per_round 条，
         # 名单靠后的作者以前会被饿到整档跳过）。
-        if budget_hit and not st.get("bulk") and not dry:
-            st["next_check"] = time.time() + 120
+        # owed 是给 which_authors_due 看的「欠账」标记：欠着的排在本轮队首，
+        # 所以被额度打断的作者下一轮一定先被扫，不会连续几轮都排不到。
+        if budget_hit and not dry:
+            st["owed"] = int(st.get("owed") or 0) + 1
+            if not st.get("bulk"):
+                st["next_check"] = time.time() + 120
+        elif not dry:
+            st.pop("owed", None)
 
         # 记忆裁剪
         st["seen"] = list(seen)[-int(cfg.get("seen_keep") or 400):]
@@ -2922,11 +2938,15 @@ def which_authors_due(watch, state, now=None):
 
     停用的作者平时不查，只有「因扫不到被自动停用、且到了探测时间」的会
     排到最后（_probe=True）：探一枪成本很低，探到了 scan_round 会自动恢复启用。
+
+    排队顺序（2026-11-18 重排）：
+      手动探测 → 待全量 → **欠账**（上轮被下载额度打断、一条都没轮到）→ 到点 → 探测
+    「到点」那一档按 next_check 从早到晚排，不按名单顺序 —— 见函数末尾的注释。
     """
     now = now or time.time()
     cfg = watch.get("settings") or {}
     probe_gap = float(cfg.get("no_api_probe_days") or 7) * 86400
-    due, pending, probes, manual = [], [], [], []
+    due, pending, probes, manual, owed = [], [], [], [], []
     noapi = state.get("no_api") or {}
     for item in watch.get("authors") or []:
         uid = str(item.get("uid") or "")
@@ -2974,6 +2994,18 @@ def which_authors_due(watch, state, now=None):
             if not st.get("bulk") or nxt <= now:
                 pending.append(item)
             continue
-        if nxt <= now:
-            due.append(item)
-    return manual + pending + due + probes
+        if int(st.get("owed") or 0) > 0:
+            # 欠账：上一轮被下载额度打断、一条都没轮到。**不看 next_check**
+            # （它被推到了 2 分钟后）—— 欠着的下一轮必须先还，不然混进「到点」
+            # 里会被几百位早就该查的作者压住，连着几轮都碰不到额度。
+            owed.append((nxt, item))
+        elif nxt <= now:
+            due.append((nxt, item))
+    # 「到点」按 next_check 从早到晚排，**不按名单顺序**（2026-11-18）：
+    #   名单顺序是死的，额度不够时永远只有名单靠前的那批被扫到，靠后的作者
+    #   每轮都撞在额度墙上、一直轮不到。按「最久没查的先上」排，谁被扫过谁的
+    #   next_check 就跳到将来，队尾自然一轮轮轮流上来，谁也饿不死。
+    owed.sort(key=lambda x: x[0])
+    due.sort(key=lambda x: x[0])
+    return (manual + pending + [it for _n, it in owed]
+            + [it for _n, it in due] + probes)

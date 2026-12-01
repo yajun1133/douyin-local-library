@@ -915,6 +915,89 @@ _due0 = [x for x in W.which_authors_due(w27, st27) if str(x.get("uid")) == "p"]
 chk("next_probe=0（手动探测）→ 照旧马上探", bool(_due0), [x.get("uid") for x in _due0])
 
 
+chk("next_probe=0（手动探测）→ 照旧马上探", bool(_due0), [x.get("uid") for x in _due0])
+
+
+print("\n[28] 额度不够时不能饿死名单靠后的作者（2026-11-18 用户要求）")
+# 线上实况：935 位到点、每轮 80 条额度。原来「到点」是按**名单顺序**排的，
+# 额度一满，排在后面的作者每轮都撞墙，连着几轮都轮不到 —— 沈心荑 11-17 那条
+# 作品就是这么被压住的，日志还被写成「候选 1 条都已在本地」。
+# 修法：①「到点」按 next_check 从早到晚排（谁被扫过谁的 next_check 就跳到将来）
+#        ②被打断的挂 owed，下一轮排最前面（还清就摘掉）
+#        ③额度已经空了就不再白打接口请求
+st28 = fresh_state()
+# 名单顺序故意和「最久没查」的顺序相反
+st28["authors"]["n1"] = {"last_ts": 0, "next_check": now - 30, "seen": []}
+st28["authors"]["n2"] = {"last_ts": 0, "next_check": now - 60, "seen": []}
+st28["authors"]["n3"] = {"last_ts": 0, "next_check": now - 600, "seen": []}
+w28 = base_watch(["n1", "n2", "n3"])
+_seq28 = [str(x["uid"]) for x in W.which_authors_due(w28, st28)]
+chk("到点按「最久没查的先上」排，不按名单顺序", _seq28 == ["n3", "n2", "n1"], _seq28)
+
+st28["authors"]["n1"]["owed"] = 1
+st28["authors"]["n1"]["next_check"] = now + 120      # 被推到 2 分钟后也一样
+_seq28b = [str(x["uid"]) for x in W.which_authors_due(w28, st28)]
+chk("欠账的排最前（next_check 更晚也照样先还）", _seq28b[0] == "n1", _seq28b)
+chk("其余照旧按最久没查", _seq28b[1:] == ["n3", "n2"], _seq28b)
+
+_orig_dl28 = W.download_aweme
+try:
+    W.download_aweme = lambda dy, a, folder, nick, dl, out=None: _fake_files(folder, a, out)
+    st28b = fresh_state()
+    dirs28 = {}
+    for u in ("m1", "m2"):
+        d = os.path.join(W.paths.SCAN_ROOT, "UID%s_N%s_发布作品" % (u, u))
+        os.makedirs(d, exist_ok=True)
+        dirs28[u] = d
+        st28b["authors"][u] = {"last_ts": int(now - 86400), "seen": [], "downloads": 0,
+                               "fails": {}, "last_post": int(now - 86400),
+                               "next_check": now - 5}
+    w28b = base_watch(["m1", "m2"])
+    w28b["settings"]["max_per_round"] = 1
+    w28b["settings"]["gap"] = 0.01
+    # m1 有两条候选：额度 1 条会在**它自己身上**用光 → 走「同一批候选被中途打断」那条路
+    # m2 一条候选：轮到它时额度已经是 0 → 走「额度空了就不再白打请求」那条路
+    dy28 = FakeDy({"SECm1": [mk_aweme("m1a", int(now - 3600), "甲一"),
+                             mk_aweme("m1b", int(now - 3000), "甲二")],
+                   "SECm2": [mk_aweme("m2a", int(now - 1800), "乙一")]})
+    _oldd = _dt.fromtimestamp(now - 2 * 86400).strftime("%Y-%m-%d")
+    lib28 = {u: {(_oldd, W.key_of_desc("旧作品", 64))} for u in ("m1", "m2")}
+    W._dir_map = None
+    open(W.LOG_FILE, "w").close()
+    r28 = W.scan_round(dy28, w28b, st28b, lib28, dirs28, douk_ids=set())
+    chk("第 1 轮只下 1 条（额度 1 条）", r28["downloaded"] == 1, r28["downloaded"])
+    s1b, s2b = st28b["authors"]["m1"], st28b["authors"]["m2"]
+    chk("被中途打断的那位挂了欠账", int(s1b.get("owed") or 0) == 1, s1b.get("owed"))
+    chk("欠账的 2 分钟后重排（不再睡满一个档位）",
+        0 < float(s1b.get("next_check") or 0) - time.time() <= 130, s1b.get("next_check"))
+    _log28 = open(W.LOG_FILE, encoding="utf-8").read()
+    chk("这一批的真实结果：下了 1 条、还剩 1 条等下轮",
+        "1 条等下轮" in _log28 and "都已在本地" not in _log28,
+        [x for x in _log28.splitlines() if "Nm1" in x][-2:])
+    chk("被额度挡在门外的作者不会被打上「已在本地」",
+        "Nm2 候选" not in _log28 and "都已在本地" not in _log28,
+        [x for x in _log28.splitlines() if "Nm2" in x][-2:])
+    chk("额度已空：后面的作者直接挂欠账，不再白打接口",
+        int(s2b.get("owed") or 0) == 1 and len([c for c in dy28.calls if c[0] == "SECm2"]) == 0,
+        "owed=%s 请求=%s" % (s2b.get("owed"), dy28.calls))
+    chk("这两人下一轮都排在队首（欠账优先）",
+        set([str(x["uid"]) for x in W.which_authors_due(w28b, st28b)][:2]) == {"m1", "m2"},
+        [str(x["uid"]) for x in W.which_authors_due(w28b, st28b)])
+
+    # 连续跑几轮：3 条作品要全部下来，一条不漏、一条不重
+    for _ in range(6):
+        W.scan_round(dy28, w28b, st28b, lib28, dirs28, douk_ids=set())
+    _all28 = [f for u in ("m1", "m2") for f in os.listdir(dirs28[u]) if f.endswith(".mp4")]
+    chk("3 条作品全部补齐（额度只有 1 条/轮也不会饿死谁）",
+        len(_all28) == 3, _all28)
+    chk("没有同一作品下两遍", len(set(_all28)) == 3, _all28)
+    chk("补完欠账全部还清",
+        not st28b["authors"]["m1"].get("owed") and not st28b["authors"]["m2"].get("owed"),
+        (st28b["authors"]["m1"].get("owed"), st28b["authors"]["m2"].get("owed")))
+finally:
+    W.download_aweme = _orig_dl28
+
+
 print("\n========================")
 
 if FAIL:

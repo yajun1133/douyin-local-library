@@ -2725,7 +2725,7 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
         # 这一批候选的**真实**去向，处理完才一起打（2026-11-15）：
         # 以前的 ★ 行印的是「候选数」，而按名字的 is_known 要进循环才判 —— 全部命中时
         # 日志会喊「发现 6 条待补作品」然后一条不下，看着就像「补了没补上」。
-        n_known = n_fail = n_dl = n_left = 0
+        n_known = n_fail = n_dl = n_left = n_would = 0
         for ct2, a in cand:
             if budget <= 0:
                 n_left = len(cand) - n_dl - n_known - n_fail
@@ -2769,6 +2769,7 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
             if dry:
                 log("  [试运行] 会下载 %s  %s" % (aid, (desc or "")[:30]))
                 stats["would"] = int(stats.get("would") or 0) + 1
+                n_would += 1
                 continue
 
             _got = []
@@ -2832,6 +2833,18 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
             log("· %s 候选 %d 条一个都没下成：失败 %d、本地已有 %d%s"
                 % (nick, len(cand), n_fail, n_known,
                    "、%d 条等下轮" % n_left if n_left else ""))
+        elif n_left or budget_hit:
+            # 这一批**没走完**：本轮下载额度用完了，候选一条都还没轮到判重。
+            # 以前这里会掉进下面那句「都已在本地」，把「没处理」说成「判重命中」——
+            # 2026-11-18 用户就是被这句话误导的：本地明明缺 11-17 那条作品，
+            # 日志却写「候选 1 条都已在本地（按文件名 / 作品 ID 判重命中）」，
+            # 实际是这一轮的 80 条额度在上一批作者身上用光了，这条根本没被看过。
+            log("· %s 候选 %d 条都还没处理（本轮下载额度用完，上限 %d 条），下一轮接着下"
+                % (nick, len(cand), int(cfg.get("max_per_round") or 0)))
+        elif n_would:
+            # 试运行：候选是真的会下，不能跟着说「都已在本地」
+            log("· [试运行] %s 候选 %d 条：%d 条会下载、%d 条本地已有"
+                % (nick, len(cand), n_would, n_known))
         else:
             log("· %s 候选 %d 条都已在本地（按文件名 / 作品 ID 判重命中），没有要下的"
                 % (nick, len(cand)))
@@ -2879,6 +2892,12 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
                 # 把「到底补下多少条」说出来：只说「完成」用户看不出任何东西
                 log("✔ %s 首次全量补齐完成（这次补下 %d 条，现有作品都过了一遍），之后按新作品追"
                     % (nick, _bulk_got))
+
+        # 非全量模式被额度打断：这一位一条都没轮到，别让 TA 按档位睡到半小时/几小时后。
+        # 2 分钟后重新排队，下一轮的额度是新的（追更一轮最多 max_per_round 条，
+        # 名单靠后的作者以前会被饿到整档跳过）。
+        if budget_hit and not st.get("bulk") and not dry:
+            st["next_check"] = time.time() + 120
 
         # 记忆裁剪
         st["seen"] = list(seen)[-int(cfg.get("seen_keep") or 400):]

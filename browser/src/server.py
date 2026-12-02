@@ -1281,11 +1281,16 @@ def _recycle_restore(batch_id):
         pairs = sorted(zip(idxs, ws), key=lambda x: int(x[0]))
         # 期间如果重扫过 / 又下载回来了，索引里可能已经有这条作品——那就别再插一遍，
         # 否则列表里会同一作品出现两遍（文件已经按「原位有就不覆盖」处理过了）。
-        exist_keys = {(w.get("date") or "", (w.get("desc") or "")[:60], len(w.get("files") or []))
-                      for w in works}
+        # 判「这条是不是已经在索引里」也要带作品 ID：同一天同文案的两条作品，
+        # 只比 (日期, 描述, 文件数) 会把恢复回来的那条当成重复丢掉（2026-11-18）
+        def _exist_key(w):
+            return (w.get("date") or "", (w.get("desc") or "")[:60],
+                    len(w.get("files") or []), str(w.get("aid") or ""))
+
+        exist_keys = {_exist_key(w) for w in works}
         v_add = i_add = added = 0
         for k, w in pairs:
-            key = (w.get("date") or "", (w.get("desc") or "")[:60], len(w.get("files") or []))
+            key = _exist_key(w)
             if key in exist_keys:
                 continue
             exist_keys.add(key)
@@ -4730,8 +4735,15 @@ class Handler(BaseHTTPRequestHandler):
 
         数据来自 data/download_log.db 的 file 表（扫描器顺手记的 rel + mtime），
         不额外读盘：mtime = 文件落盘时间 ≈ 下载完成时间。
-        同一个图文作品会落 _1.._9.jpeg 好几个文件，这里按「作者 + 日期 + 描述」聚成一条，
-        否则一屏里同一组图刷 9 遍；视频优先当封面。
+        同一个图文作品会落 _1.._9.jpeg 好几个文件，这里聚成一条，否则一屏里同一组图刷 9 遍；
+        视频优先当封面。
+
+        **聚合键 = 作者 + 日期 + 描述 + 作品 ID**（2026-11-18 修）。原来只有前三项，
+        于是「同一天、同一句文案、两条不同的作品」被并成了一条 —— 用户报的「小璃 4 条变 3 条、
+        中间两个视频合成第二个作品」就是这个：11-17 两条作品文案都是
+        `#已成年 无任何未成年行为`，撞名落盘时第二条带了 `_7709150926452180970` 后缀。
+        **作品 ID 是硬证据**：ID 不同 = 一定是两条作品（同一天也不行）；ID 相同 / 都没有
+        （图文作品每一张都不带 ID）才允许并。
         """
         import scanner as _sc
 
@@ -4785,7 +4797,9 @@ class Handler(BaseHTTPRequestHandler):
             desc = (info.get("desc") or "").strip() or os.path.splitext(name)[0]
             ext = os.path.splitext(name)[1].lower()
             is_video = ext in _sc.VIDEO_EXTS
-            key = (f["uid"], date, desc)
+            # 聚合键带上作品 ID：不同 ID = 一定是两条作品，同一天、同文案也不例外。
+            # 图文作品每张图都不带 ID（id 为空串），照样并成一条。
+            key = (f["uid"], date, desc, (info.get("id") or ""))
             hit = bykey.get(key)
             if hit is not None:
                 hit["files"] += 1

@@ -768,6 +768,34 @@ def request_catchup(uid, nick=""):
     return True
 
 
+def request_scan_now(uid):
+    """界面上「立即全扫」：**排到队首** + 把这位作者的主页**整体翻一遍**。
+
+    和「探测」的区别：探测只查第一页（看有没有动静），这个是真要一次看全 ——
+    用户 2026-11-18 的原话：「直接把它放到追更的最前面，直接先扫他的全部主页」。
+
+    两个标记都写在 watch.json（网页能写、扫描进程每轮重读）：
+      probe_now  → which_authors_due 把它排进 manual，本轮到队首；
+      rescan_now → scan_round 看到时间戳比 state 里记的新，就切一次 bulk 全量翻页。
+    **扫描进程不回头改 watch.json**（它在消费时只写 state 里的 rescan_done），
+    免得和网页端同时写这个文件时互相覆盖。
+    """
+    uid = str(uid or "").strip()
+    if not uid:
+        return False
+    w = load_watch()
+    for a in w.get("authors") or []:
+        if str(a.get("uid")) == uid:
+            if not str(a.get("sec_uid") or ""):
+                return False        # 没有 SEC_UID，排了也查不了
+            now = time.time()
+            a["probe_now"] = now
+            a["rescan_now"] = now
+            save_watch(w)
+            return True
+    return False
+
+
 def request_probe(uid):
     """界面上「探测」按钮：让这位作者**下一轮就查一次**。
 
@@ -2654,6 +2682,20 @@ def scan_round(dy, watch, state, lib_idx, lib_folders, dry=False, only_uid=None,
             last_ts = 0
             seen = set()
             log("＋ %s 新加入追更：先把现有作品整体扫一遍（本地已有 %d 条，缺的补下）"
+                % (nick, len(lib_idx.get(uid) or ())))
+
+        # 界面「⚡ 立即全扫」（2026-11-18）：把主页整体翻一遍，不只是第一页。
+        # 标记是网页写进 watch.json 的 rescan_now；这里用 state 里的 rescan_done
+        # 记「已经消费到哪个时间戳」，扫描进程**不回头写 watch.json**（避免两边抢文件）。
+        _rescan = float(item.get("rescan_now") or 0)
+        if _rescan and float(st.get("rescan_done") or 0) < _rescan and not st.get("bulk"):
+            _begin_bulk(st)
+            st["last_ts"] = 0
+            st["seen"] = []
+            last_ts = 0
+            seen = set()
+            st["rescan_done"] = _rescan
+            log("⚡ %s 立即全扫：排在队首，主页整体翻一遍（本地已有 %d 条，缺的补下）"
                 % (nick, len(lib_idx.get(uid) or ())))
 
         # 首次加入名单：基线定在「本地库里最后一件作品的**那一天 00:00**」。

@@ -68,7 +68,8 @@ try {
         + ' altSortedGroups, authorCardHtml, authorRowHtml, wvRenderTable, uiFieldsSectionHtml,'
         + ' uiToggleField, uiSaveFields, wvRenderAccounts, queueState, renderQueue,'
         + ' ncState, ncRender, ncRenderFilterRows, ncUpdateScopeSum, ncLatestRange,'
-        + ' ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml };';
+        + ' ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml,'
+        + ' watchBarHtml, WATCH_FREQS };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
     console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
@@ -424,6 +425,24 @@ const rgOld = T.ncLatestRange();
 chk('最后下载=30 天前 → before 有值、after 空', !!rgOld.before && !rgOld.after, rgOld);
 T.ncState.latest = '';
 sandbox.document.getElementById = prevGet2;
+
+console.log('\n[12] 作者详情页的追更横栏：间隔档位重排 + ⚡ 立即全扫');
+// 2026-11-18 用户要求：短的三档（15 分钟/30 分钟/1 小时）只留一两个，
+// 长的要加（原来最长 72 小时）；最右边加一颗「立即全扫」（排队首 + 全量翻主页）。
+const wbOn = T.watchBarHtml({ uid: 'uw', sec_uid: 'MS4wLjABxxxx', nickname: '测试',
+    watching: true, watch_enabled: true, watch_interval: 0, watch_next: 0, watch_downloads: 3 });
+chk('间隔 chip 一共 9 个（自动 + 8 档）', (wbOn.match(/class="wf-chip/g) || []).length === 9,
+    (wbOn.match(/class="wf-chip/g) || []).length);
+chk('短端只留 30 分钟（不再有 15 分钟）',
+    wbOn.indexOf('30 分钟') >= 0 && wbOn.indexOf('15 分钟') < 0, '');
+chk('长端补到 1/3/7/15/30 天',
+    ['1 天', '3 天', '7 天', '15 天', '30 天'].every((t) => wbOn.indexOf(t) >= 0), '');
+chk('追更中 → 有「⚡ 立即全扫」按钮', wbOn.indexOf('立即全扫') >= 0 && wbOn.indexOf('scanWatchNow') >= 0, '');
+chk('自动档默认亮着', /class="wf-chip active"[^>]*data-iv="0"/.test(wbOn), '');
+const wbOff = T.watchBarHtml({ uid: 'uw2', sec_uid: 'MS4wLjAByyyy', nickname: '没追的',
+    watching: false, watch_enabled: false, watch_interval: 0, watch_next: 0 });
+chk('没追更 → 不显示「立即全扫」（先在追更里加上再扫）', wbOff.indexOf('立即全扫') < 0, '');
+chk('没追更 → 间隔 chip 是灰的（disabled）', wbOff.indexOf('wf-chip disabled') >= 0, '');
 
 console.log('\n========================');
 if (FAIL.length) {

@@ -1789,7 +1789,22 @@ async function ensureLatestOnline(uid) {
 // 打开作者时 /api/author 会把 watching / watch_enabled / watch_interval /
 // watch_next / watch_downloads 一起带回来，所以刷新页面、从列表/大小号/收藏
 // 换条路点进来，状态都是对的，不用前端另外问一次。
-const WATCH_FREQS = [[0, '自动'], [900, '15 分钟'], [1800, '30 分钟'], [3600, '1 小时']];
+// 检查间隔（2026-11-18 用户要求重排）：
+//   ① 短的那头太挤 —— 15 分钟 / 30 分钟 / 1 小时 三档只留一个（30 分钟）：
+//      追更按档位本来就不会查得比这更勤，固定成 15 分钟纯属给自己加请求量；
+//   ② 长的那头不够 —— 原来最长只有 72 小时，一年发两条的作者没法设；
+//      现在补到 2 小时 / 6 小时 / 1 天 / 3 天 / 7 天 / 15 天 / 30 天。
+const WATCH_FREQS = [
+    [0, '自动'],
+    [1800, '30 分钟'],
+    [7200, '2 小时'],
+    [21600, '6 小时'],
+    [86400, '1 天'],
+    [259200, '3 天'],
+    [604800, '7 天'],
+    [1296000, '15 天'],
+    [2592000, '30 天'],
+];
 
 function watchNextText(a) {
     if (!a.watching) return '';
@@ -1836,6 +1851,14 @@ function watchBarHtml(a) {
         + ' aria-pressed="' + (on ? 'true' : 'false') + '">'
         + '<span class="ws-dot"></span>' + label + '</button>'
         + '<span class="wb-freq"><i>间隔</i>' + chips + '</span>'
+        // ⚡ 立即全扫：排到队首 + 把主页整体翻一遍（2026-11-18 用户要求，
+        // 名字定成「立即全扫」——「探测」只扫第一页，这个是要一次看全）
+        + (inList
+            ? '<button class="wb-scannow" type="button" id="wbScanNow"'
+                + ' onclick="scanWatchNow(\'' + a.uid + '\')"'
+                + ' title="排到追更队首，并把 TA 的主页整体翻一遍（已下过的不会重复下）。'
+                + '和「探测」的区别：那个只看第一页有没有动静">⚡ 立即全扫</button>'
+            : '')
         + (meta ? '<span class="wb-meta">' + escapeHtml(meta) + '</span>' : '')
         + (inList ? '' : '<span class="wb-hint">追更后：发现新作品自动存进这个作者的文件夹，不需要 DouK，也不用你点</span>')
         + '</div>';
@@ -1894,6 +1917,36 @@ async function toggleWatch(uid) {
     } catch (e) {
         showToast('追更失败：' + (e && e.message ? e.message : e));
         _watchBtnUnbusy();
+    }
+}
+
+// ⚡ 立即全扫：排到队首 + 全量翻一遍。和「探测」不同，不要求作者是启用的
+// （停用的也能扫 —— 扫到作品会自动恢复），但它必须有 SEC_UID。
+async function scanWatchNow(uid) {
+    const btn = document.getElementById('wbScanNow');
+    if (btn && btn.disabled) return;
+    if (btn) { btn.disabled = true; btn.textContent = '已排队…'; }
+    try {
+        const r = await fetch('/api/watch', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'scan_now', uid: String(uid) }),
+        });
+        const d = await r.json().catch(function () { return {}; });
+        if (!r.ok || !d.ok) {
+            showToast('立即全扫失败：' + (d.error || ('HTTP ' + r.status)));
+            if (btn) { btn.disabled = false; btn.textContent = '⚡ 立即全扫'; }
+            return;
+        }
+        showToast(d.hint || '已排到队首，正在全量扫');
+        // 排期由服务端现算：「下次检查」那格先改成「马上」，1 分钟内会被真扫到
+        const a = detailState.author;
+        if (a && String(a.uid) === String(uid)) {
+            a.watch_next = 0;
+            paintWatchBar();
+        }
+    } catch (e) {
+        showToast('立即全扫失败：' + (e && e.message ? e.message : e));
+        if (btn) { btn.disabled = false; btn.textContent = '⚡ 立即全扫'; }
     }
 }
 

@@ -4200,8 +4200,10 @@ def _watch_add_batch(data):
         interval = 0
     if interval and interval < 60:
         interval = 60
-    if interval > 7 * 86400:
-        interval = 7 * 86400
+    # 上限 30 天（2026-11-18）：详情页的固定间隔补到了 15 天 / 30 天，
+    # 还夹在 7 天的话选 30 天会被悄悄改成 7 天，看着像「点了没生效」
+    if interval > 30 * 86400:
+        interval = 30 * 86400
 
     want = []            # 去重后的目标 uid，按传入顺序
     unknown = 0
@@ -4306,6 +4308,17 @@ def _watch_toggle(uid, enabled=None):
 
 
 @_watch_locked
+def _watch_scan_now(uid):
+    """「⚡ 立即全扫」：排到队首 + 这次把 TA 的主页整体翻一遍（不只是第一页）。"""
+    try:
+        ok = WC.request_scan_now(uid)
+    except Exception as e:
+        return {"ok": False, "error": "排不进队列：%s: %s" % (type(e).__name__, e)}
+    if not ok:
+        return {"ok": False, "error": "名单里没有这位作者（或他没 SEC_UID）—— 先打开「追更」再加入"}
+    return {"ok": True, "hint": "已排到队首：最多 1 分钟后先扫他，并把主页整体翻一遍（已下过的不会重复下）"}
+
+
 def _watch_probe(uid):
     """「探测」按钮：让这位作者下一轮就查一次。
 
@@ -4382,12 +4395,12 @@ def _watch_mark(uid, enabled=True, sec_uid="", nickname="", interval=None):
     uid = str(uid or "").strip()
     if not uid:
         return {"ok": False, "error": "缺少 uid"}
-    # 间隔先归一化：小于 1 分钟按「自动」，超过 7 天按 7 天（和 add_batch 一个口径）
+    # 间隔先归一化：小于 1 分钟按「自动」，超过 30 天按 30 天（和 add_batch 一个口径）
     iv = None
     if interval is not None:
         try:
             iv = int(float(interval))
-            iv = 0 if iv < 60 else min(iv, 7 * 86400)
+            iv = 0 if iv < 60 else min(iv, 30 * 86400)
         except (TypeError, ValueError):
             iv = None
     if enabled and not (CACHE.get("accounts") or {}):
@@ -6545,6 +6558,9 @@ class Handler(BaseHTTPRequestHandler):
                 elif act == "probe":
                     # 名单里的「探测」按钮：立刻查一次（停用的作者也支持）
                     self._send_json(_watch_probe(data.get("uid")))
+                elif act == "scan_now":
+                    # 作者详情页的「⚡ 立即全扫」：排到队首 + 全量翻一遍主页
+                    self._send_json(_watch_scan_now(data.get("uid")))
                 elif act == "probe_all":
                     # 「一键探测」：所有已停用的作者一次排进下一轮
                     self._send_json(_watch_probe_all())

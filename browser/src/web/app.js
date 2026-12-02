@@ -5961,47 +5961,163 @@ const NC_FILTERS = [
     ['empty', '没作品', '抖音上一条公开作品都没有（封号 / 私密 / 清空）'],
     ['fail', '没查到', '接口报错、SEC_UID 失效或被风控挡了 —— 这不是结论，过一会儿再试'],
 ];
-// 范围可选的状态：和导出页那个状态列表同一份（用户自己的口径）
-const NC_STATUS_CHIPS = ['禁言/封号', '注销', '停更/偶更', '私密账号', '正常', '卖号', '不好看了', '待修改'];
+// 「范围」= 和导出页**完全同一套筛选**（2026-11-18 用户要求「直接把筛选照搬过来」）。
+// 语义也照抄：每行左边圆钮 ＋=包含 / －=排除；同一行勾多个是「命中任一」；
+// 不同行之间：＋ 行都要满足、－ 行命中的剔除；一个都不勾 = 全部。
+// 真正的判定在服务端 _build_attr_tests（导出/全部作者/新下载/这里共用同一份）。
+const NC_FROW_DEFS = [
+    ['level', '等级', [['__unset', '未设置'], ['夯', '夯'], ['顶级', '顶级'], ['一般', '一般'], ['拉', '拉']]],
+    ['status', '状态', null],      // null = 用 EXPORT_STATUS_LIST 现拼
+    ['tag', '标签', null],         // null = 用 meta 里的标签现拼
+    ['freq', '频率', [['__unset', '未设置'], ['day', 'day'], ['3天', '3天'], ['周', '周'], ['月', '月']]],
+    ['watch', '追更', [['yes', '追更中'], ['no', '不追更']]],
+    ['cover', '封面', [['has', '有封面'], ['none', '无封面']]],
+];
+// 最后下载时间：导出页是「自选日期区间」，这里给常用的几档（同一口径，只是更省地方）
+const NC_LATEST_OPTS = [
+    ['', '不限'], ['today', '今天'], ['3d', '近 3 天'], ['7d', '近 7 天'],
+    ['30d', '近 30 天'], ['old', '30 天前'],
+];
+const NC_ROW_LABEL = { level: '等级', status: '状态', tag: '标签', freq: '频率',
+    watch: '追更', cover: '封面' };
 
-const ncState = { data: null, filter: 'new', view: 'table', statuses: [], timer: 0, pulled: false };
+const ncState = {
+    data: null, filter: 'new', view: 'table', timer: 0, pulled: false,
+    // 筛选：{level:[], status:[], tag:[], freq:[], watch:[], cover:[]}，match 每行 ＋/－
+    filters: {}, match: {}, latest: '',
+};
 try {
     const v = localStorage.getItem('ncView');
     if (v === 'card' || v === 'table') ncState.view = v;
     const f = localStorage.getItem('ncFilter');
     if (f && NC_FILTERS.some((x) => x[0] === f)) ncState.filter = f;
-    const st = JSON.parse(localStorage.getItem('ncStatuses') || 'null');
-    if (Array.isArray(st)) ncState.statuses = st.filter((x) => typeof x === 'string');
+    const sv = JSON.parse(localStorage.getItem('ncSel') || 'null');
+    if (sv && typeof sv === 'object') {
+        ncState.filters = sv.filters || {};
+        ncState.match = sv.match || {};
+        ncState.latest = sv.latest || '';
+    }
 } catch (e) { /* 隐私模式：用默认值 */ }
 
 function ncSavePrefs() {
     try {
         localStorage.setItem('ncView', ncState.view);
         localStorage.setItem('ncFilter', ncState.filter);
-        localStorage.setItem('ncStatuses', JSON.stringify(ncState.statuses));
+        localStorage.setItem('ncSel', JSON.stringify({
+            filters: ncState.filters, match: ncState.match, latest: ncState.latest,
+        }));
     } catch (e) { /* 存不了就算了 */ }
 }
 
-function ncRenderChips() {
-    const box = document.getElementById('ncStatusChips');
-    if (!box) return;
-    box.innerHTML = NC_STATUS_CHIPS.map((st) => {
-        const on = ncState.statuses.indexOf(st) >= 0;
-        return '<button type="button" class="nc-chip' + (on ? ' on' : '') + '"' +
-            ' data-ncst="' + escapeHtml(st) + '" onclick="ncToggleStatus(this)"' +
-            ' title="' + (on ? '已选中：这一轮只查这个状态' : '点一下只查这个状态（可以多选；都不选 = 全部）') + '">' +
-            escapeHtml(st) + '</button>';
-    }).join('');
+// 某一行的候选值（状态/标签是现拼的）
+function ncRowValues(key) {
+    if (key === 'status') {
+        return [['__unset', '未设置']].concat(EXPORT_STATUS_LIST.map((s) => [s, s]));
+    }
+    if (key === 'tag') {
+        const tags = Object.keys((state.meta && state.meta.tags) || {}).sort();
+        return [['__notag', '没有标签']].concat(tags.map((t) => [t, t]));
+    }
+    const def = NC_FROW_DEFS.filter((d) => d[0] === key)[0];
+    return (def && def[2]) || [];
 }
 
-function ncToggleStatus(el) {
-    const st = el && el.getAttribute ? el.getAttribute('data-ncst') : '';
-    if (!st) return;
-    const i = ncState.statuses.indexOf(st);
-    if (i >= 0) ncState.statuses.splice(i, 1);
-    else ncState.statuses.push(st);
+function ncRenderFilterRows() {
+    const box = document.getElementById('ncFilterRows');
+    if (!box) return;
+    const rows = NC_FROW_DEFS.map(([key, label]) => {
+        const mode = ncState.match[key] === 'not' ? 'not' : 'or';
+        const sel = ncState.filters[key] || [];
+        const vals = ncRowValues(key).map(([v, t]) =>
+            '<label class="opt-chip"><input type="checkbox" data-nck="' + key + '" value="' +
+            escapeHtml(v) + '"' + (sel.indexOf(v) >= 0 ? ' checked' : '') +
+            ' onchange="ncOnCheck()"><span>' + escapeHtml(t) + '</span></label>').join('');
+        return '<div class="nc-frow">' +
+            // 圆钮直接套 .export-match（那套 ＋/－ 配色是导出页的，别再写一份）
+            '<span class="export-match"><button type="button" class="em-btn ' + mode + '" data-mode="' + mode + '"' +
+                ' title="' + (mode === 'not' ? '－ 排除：勾中的这些要去掉（点一下改回 ＋ 包含）'
+                                            : '＋ 包含：勾中的这些是我要的（点一下改成 － 排除）') + '"' +
+                ' onclick="ncToggleMatch(\'' + key + '\')">' + (mode === 'not' ? '－' : '＋') + '</button></span>' +
+            '<span class="nc-flabel">' + escapeHtml(label) + '</span>' +
+            '<div class="nc-fvals">' + vals + '</div></div>';
+    }).join('');
+    const latestSel = '<div class="nc-frow"><span class="nc-fdot"></span>' +
+        '<span class="nc-flabel">最后下载</span><div class="nc-fvals">' +
+        '<select id="ncLatestSel" class="batch-opt-select" onchange="ncOnLatestChange(this.value)">' +
+        NC_LATEST_OPTS.map(([v, t]) => '<option value="' + v + '"' +
+            (v === (ncState.latest || '') ? ' selected' : '') + '>' + t + '</option>').join('') +
+        '</select><span class="nc-fhint">按本地最后一次下载的时间算</span></div></div>';
+    box.innerHTML = rows + latestSel;
+    ncUpdateScopeSum();
+}
+
+function ncOnCheck() {
+    const box = document.getElementById('ncFilterRows');
+    if (!box) return;
+    const out = {};
+    Array.from(box.querySelectorAll('input[data-nck]')).forEach((i) => {
+        const k = i.getAttribute('data-nck');
+        if (!i.checked) return;
+        (out[k] = out[k] || []).push(i.value);
+    });
+    ncState.filters = out;
     ncSavePrefs();
-    ncRenderChips();
+    ncUpdateScopeSum();
+}
+
+function ncToggleMatch(key) {
+    ncState.match[key] = (ncState.match[key] === 'not') ? 'or' : 'not';
+    ncSavePrefs();
+    ncRenderFilterRows();
+}
+
+function ncOnLatestChange(v) {
+    ncState.latest = v || '';
+    ncSavePrefs();
+    ncUpdateScopeSum();
+}
+
+// 「最后下载」档位 → 具体日期（服务端只认 latest_after / latest_before）
+function ncLatestRange() {
+    const v = ncState.latest || '';
+    if (!v) return { after: '', before: '' };
+    const pad = (n) => (n < 10 ? '0' : '') + n;
+    const iso = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    const now = new Date();
+    const back = (days) => { const d = new Date(now.getTime() - days * 86400000); return iso(d); };
+    if (v === 'today') return { after: iso(now), before: '' };
+    if (v === '3d') return { after: back(3), before: '' };
+    if (v === '7d') return { after: back(7), before: '' };
+    if (v === '30d') return { after: back(30), before: '' };
+    if (v === 'old') return { after: '', before: back(30) };
+    return { after: '', before: '' };
+}
+
+// 范围那一行的一句话：让人一眼看出「这次会查什么」
+function ncUpdateScopeSum() {
+    const el = document.getElementById('ncScopeSum');
+    if (!el) return;
+    const parts = [];
+    NC_FROW_DEFS.forEach(([key]) => {
+        const sel = ncState.filters[key] || [];
+        if (!sel.length) return;
+        const mode = ncState.match[key] === 'not' ? 'not' : 'or';
+        const vals = sel.map((v) => {
+            if (v === '__unset') return '未设置';
+            if (v === '__notag') return '没有标签';
+            if (v === 'yes') return '追更中';
+            if (v === 'no') return '不追更';
+            if (v === 'has') return '有封面';
+            if (v === 'none') return '无封面';
+            return v;
+        }).join('/');
+        parts.push((mode === 'not' ? '去掉 ' : '') + NC_ROW_LABEL[key] + '=' + vals);
+    });
+    if (ncState.latest) {
+        const t = (NC_LATEST_OPTS.filter((x) => x[0] === ncState.latest)[0] || ['', ''])[1];
+        parts.push('最后下载=' + t);
+    }
+    el.textContent = parts.length ? parts.join(' · ') : '全部账号';
 }
 
 function ncSetView(v) {
@@ -6025,22 +6141,43 @@ async function ncStart() {
     const lim = parseInt((sel && sel.value) || '200', 10) || 0;
     if (btn) { btn.disabled = true; btn.textContent = '启动中…'; }
     try {
+        const rng = ncLatestRange();
+        const filters = Object.assign({}, ncState.filters, {
+            match: ncState.match,
+            latest_after: rng.after, latest_before: rng.before,
+        });
         const r = await fetch('/api/new_check', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'start', statuses: ncState.statuses, limit: lim }),
+            body: JSON.stringify({ action: 'start', filters: filters, limit: lim }),
         }).then((x) => x.json());
         if (!r.ok) {
             showToast(r.already ? '上一轮检测还在跑' : ('启动失败：' + (r.error || '未知')));
             if (btn) { btn.disabled = false; btn.textContent = '开始检测'; }
             return;
         }
-        const scope = ncState.statuses.length ? ncState.statuses.join(' / ') : '全部账号';
+        const scope = (document.getElementById('ncScopeSum') || {}).textContent || '全部账号';
         showToast('开始检测：' + scope + (lim ? ('，这一轮最多 ' + lim + ' 个') : '（跑到完为止）'));
         ncPoll();
     } catch (e) {
         showToast('启动失败：' + (e && e.message ? e.message : e));
         if (btn) { btn.disabled = false; btn.textContent = '开始检测'; }
     }
+}
+
+// 清空上一次的检测记录（用户 2026-11-18：「查完一次，上一次的记录就要清掉了，
+// 要加一个刷新的标记，只留最新的查询结果」）
+async function ncClearResults() {
+    if ((ncState.data && ncState.data.running)) { showToast('正在检测，等它跑完再清'); return; }
+    try {
+        const r = await fetch('/api/new_check', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'clear' }),
+        }).then((x) => x.json());
+        if (!r.ok) { showToast('清空失败：' + (r.error || '未知')); return; }
+        ncState.data = { results: [], counts: { new: 0, same: 0, empty: 0, fail: 0, total: 0 }, running: false };
+        ncRender();
+        showToast('已清空上一次的检测记录');
+    } catch (e) { showToast('清空失败：' + (e && e.message ? e.message : e)); }
 }
 
 async function ncStop() {
@@ -6077,7 +6214,8 @@ function ncPoll() {
                 // 这轮真跑过的数（不是整张表）—— 表里可能还留着上一批的结果
                 showToast('这一轮检测完：有更新 ' + (s.new || 0) + ' · 没更新 ' + (s.same || 0)
                     + ' · 没作品 ' + (s.empty || 0) + (s.fail ? (' · 没查到 ' + s.fail) : '')
-                    + (s.error ? ('（' + s.error + '）') : ''));
+                    + (s.error ? ('（' + s.error + '）') : '')
+                    + (s.watch_resumed ? ' · 追更已恢复' : ''));
             }
         }
     };
@@ -6149,7 +6287,9 @@ function ncRender() {
                 + (d.pausing ? ' ⏸（休息 30 秒）' : '')
                 + ' · 本轮 有更新 ' + (d.new || 0) + ' · 没更新 ' + (d.same || 0)
                 + ' · 没作品 ' + (d.empty || 0)
-                + (d.fail ? (' · 没查到 ' + d.fail) : '');
+                + (d.fail ? (' · 没查到 ' + d.fail) : '')
+                // 追更被这一轮停掉了：要让人知道是自己停的、跑完会回来
+                + (d.watch_paused ? ' · 追更已暂停（跑完自动恢复）' : '');
         } else if (rows.length) {
             const when = d.finished ? (' · 上次 ' + d.finished.slice(5, 16)) : '';
             sub.textContent = '共 ' + rows.length + ' 个号 · 有更新 ' + (counts.new || 0)
@@ -6278,7 +6418,7 @@ function ncBindOnce() {
 
 // 打开这一页时调一次：画范围 chip、拉上次结果、让它在跑的话自动接着轮询
 function ncInit() {
-    ncRenderChips();
+    ncRenderFilterRows();
     ncBindOnce();
     const sel = document.getElementById('ncLimit');
     if (sel && !sel.dataset.ncInit) {

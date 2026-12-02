@@ -1032,19 +1032,28 @@ img.author-cover { display: block; width: 100%; aspect-ratio: 3/4; object-fit: c
 .nc-spacer { flex: 1 1 auto; }
 .nc-view { display: inline-flex; gap: 4px; }
 .nc-view .btn-mini.active { background: var(--primary); border-color: var(--primary); color: #fff; }
-.nc-scope {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-    margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border);
+/* 「范围」= 照搬导出页的筛选（2026-11-18）：默认收起，只露一行摘要 */
+.nc-scope { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--border); }
+.nc-scope > summary {
+    font-size: 12px; font-weight: 600; color: var(--text-muted); cursor: pointer;
+    list-style: none; display: flex; align-items: center; gap: 8px;
 }
-.nc-scope-label { font-size: 12px; font-weight: 600; color: var(--text-muted); flex-shrink: 0; }
-.nc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.nc-chip {
-    font-size: 11.5px; padding: 3px 10px; border-radius: 20px; cursor: pointer;
-    border: 1px solid var(--border); background: #f8fafc; color: #475569; font-family: inherit;
+.nc-scope > summary::-webkit-details-marker { display: none; }
+.nc-scope > summary::before { content: '▸'; font-size: 10px; color: #94a3b8; }
+.nc-scope[open] > summary::before { content: '▾'; }
+.nc-scope-sum { font-weight: 400; color: #1d4ed8; font-size: 11.5px; }
+.nc-scope-sum:empty { display: none; }
+.nc-frows { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.nc-frow { display: flex; align-items: flex-start; gap: 7px; flex-wrap: wrap; }
+.nc-frow .export-match { padding-top: 3px; }
+.nc-flabel {
+    font-size: 11.5px; color: var(--text-muted); min-width: 46px; flex-shrink: 0;
+    padding-top: 4px;
 }
-.nc-chip:hover { border-color: #c7d2fe; color: #1d4ed8; }
-.nc-chip.on { background: #e0eaff; border-color: #93b4f7; color: #1d4ed8; font-weight: 600; }
-.nc-scope-hint { font-size: 11px; color: #94a3b8; }
+.nc-fdot { width: 18px; flex-shrink: 0; }   /* 和圆钮对齐占位（最后下载那行没有圆钮） */
+.nc-fvals { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; flex: 1 1 200px; }
+.nc-fvals .opt-chip { font-size: 11.5px; padding: 2px 8px; }
+.nc-fhint { font-size: 11px; color: #94a3b8; }
 .nc-filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 8px; }
 .nc-filters:empty { display: none; }
 .nc-body { margin-top: 4px; }
@@ -4296,7 +4305,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c189';
+    content: 'v20261115c190';
     position: fixed;
     right: 6px;
     bottom: 3px;

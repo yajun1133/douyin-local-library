@@ -2020,7 +2020,10 @@ NEWCHECK_STATE = {
     "running": False, "done": 0, "total": 0, "stop": False,
     "new": 0, "same": 0, "empty": 0, "fail": 0,   # 四类计数（跑的过程中就显示）
     "error": "", "last_error": "", "pausing": False,
-    "started": "", "finished": "", "statuses": [], "skipped": 0,
+    "started": "", "finished": "", "skipped": 0,
+    "filters": {},        # 这一轮用的筛选（原样回显，面板上能看出查的是什么范围）
+    "watch_paused": False,   # 这一轮把追更停了（跑完会自动拉起来）
+    "watch_resumed": False,  # 跑完真的把追更拉起来了
 }
 BACKUP_DIR = paths.BACKUP_DIR
 # 标注台的落盘目录（2026-10-31）：用户在 /annotate.html 上圈出来的界面意见存这里，
@@ -3093,42 +3096,132 @@ def _newcheck_at_ts(uid):
         return 0
 
 
-def _newcheck_targets(statuses=None):
-    """要检测的号：有 SEC_UID 的本地作者，按状态筛（空 = 全部），最久没查的排前面。"""
-    want = {str(x).strip() for x in (statuses or ()) if str(x).strip()}
+def _newcheck_filter_q(filters):
+    """把前端传的筛选对象翻成 `_build_attr_tests()` 认的 query 形状。
+
+    为什么绕这一圈：筛选口径只有一份（导出作者信息 / 全部作者 / 新下载 / 这里共用
+    `_build_attr_tests`）。用户 2026-11-18 要求「这个选账号的逻辑就和筛选一样，
+    直接把筛选照搬过来」—— 照搬的关键不是长得像，而是**判定走同一个函数**，
+    否则哪天导出那边改了语义，这里又会不一样。
+    """
+    f = filters if isinstance(filters, dict) else {}
+    q = {}
+    for key in ("level", "status", "tag", "freq", "cover"):
+        v = f.get(key)
+        if isinstance(v, (list, tuple)) and v:
+            q[key] = [",".join(str(x) for x in v)]
+        elif isinstance(v, str) and v.strip():
+            q[key] = [v.strip()]
+    w = f.get("watch")
+    if isinstance(w, (list, tuple)) and len(w) == 1:
+        q["watch"] = [str(w[0])]
+    for key in ("latest_after", "latest_before"):
+        v = str(f.get(key) or "").strip()
+        if v:
+            q[key] = [v]
+    mm = f.get("match") if isinstance(f.get("match"), dict) else {}
+    for key in ("level", "status", "tag", "freq", "cover", "latest"):
+        v = str(mm.get(key) or "").strip().lower()
+        if v in ("not", "or"):
+            q["match_" + key] = [v]
+    return q
+
+
+def _newcheck_targets(ok_uids=None):
+    """要检测的号：有 SEC_UID 的本地作者，按筛选命中的 uid 集合收窄，最久没查的排前面。
+
+    ok_uids 为 None = 不筛（全部）。空集合 = 一个人都没命中（上层直接报「没有匹配的账号」）。
+    """
     out = []
     for uid, a in (CACHE.get("accounts") or {}).items():
         if not isinstance(a, dict):
             continue
+        if ok_uids is not None and str(uid) not in ok_uids:
+            continue
         sec = str(a.get("sec_uid") or "").strip()
         if not sec:
             continue
-        st_name = str(a.get("status") or "").strip()
-        if want and st_name not in want:
-            continue
         out.append((_newcheck_at_ts(uid), str(uid), sec,
-                    str(a.get("nickname") or uid), st_name))
+                    str(a.get("nickname") or uid), str(a.get("status") or "").strip()))
     out.sort(key=lambda x: (x[0], x[1]))
     return [(uid, sec, nick, st) for (_at, uid, sec, nick, st) in out]
 
 
-def newcheck_worker(statuses=None, limit=0):
+def _watch_is_running():
+    """追更现在是不是在跑（心跳新鲜 + 进程还活着）。"""
+    try:
+        return bool(_watch_status().get("running"))
+    except Exception:
+        return False
+
+
+def _watch_pause_for_check():
+    """检测期间把追更停掉，返回「原本是否在跑」。
+
+    用户 2026-11-18 的原话：「当我查新作品检测的时候，就先暂停追更，等查完再开始追更，
+    因为如果查是否有更新作品和追更同时进行的话，会导致账号频繁」—— 两条链路用的是
+    同一批登录态，同时打就是把请求密度翻倍，最容易撞风控。
+    停完要**等进程真的退出**再开跑，否则它还可能在扫最后一位作者。
+    """
+    pid = _watch_pid()
+    if not _watch_is_running():
+        return False
+    try:
+        _watch_stop()
+    except Exception:
+        pass
+    for _ in range(40):          # 最多等 8 秒
+        if not pid or not _watch_alive(pid):
+            return True
+        time.sleep(0.2)
+    return True
+
+
+def _watch_resume_after_check(was_running):
+    """检测结束把追更重新拉起来（只在「本来是它自己跑着」的时候）。"""
+    if not was_running:
+        return False
+    try:
+        r = _watch_start()
+        return bool(r and r.get("ok"))
+    except Exception:
+        return False
+
+
+def newcheck_worker(filters=None, limit=0):
     """后台批量检测「有没有新作品」。
 
     每个号只打**一次** aweme/post（第一页 18 条）：拿到每条作品的 ID 和时间，
     和「已下载 ID 全集」（DouK 下载记录 + 追更明细）比 —— 本地 works 只有日期，
     同一天发两条时分不出来，必须按 ID 判（口径同追更 `is_known()`）。
+
+    范围用 `filters`（和导出页同一套 `_build_attr_tests` 判定）。
+    开跑前清掉上一批结果、暂停追更；结束（含出错/手动停止）一定把追更放回去。
     """
     error = ""
+    watch_was_running = False
     try:
         load_data()
         load_user_data()
         _newcheck_ensure()
-        items = _newcheck_targets(statuses)
+        q = _newcheck_filter_q(filters)
+        try:
+            ok_uids = _attr_uids(q, CACHE.get("accounts") or {}, CACHE.get("list") or [])
+        except Exception:
+            ok_uids = None
+        items = _newcheck_targets(ok_uids)
         total_all = len(items)
         lim = int(limit or 0)
         if lim > 0:
             items = items[:lim]
+        # 新的一轮就把上一批记录清掉（用户 2026-11-18：「查完一次，上一次的记录就要清掉了，
+        # 只留最新的查询结果」）。不清的话勾「禁言/封号」跑一轮，表里还挂着上次查的「正常」号，
+        # 看着像筛选没生效。
+        with _NEWCHECK_LOCK:
+            _NEWCHECK_CACHE.clear()
+        _newcheck_cache_save()
+        # 检测期间暂停追更（两条链路共用登录态，同时跑 = 请求密度翻倍）
+        watch_was_running = _watch_pause_for_check()
         # 已下载 ID 全集：DouK 的 download_data（4 万条）+ 追更明细。
         # 这里读一次就够 —— 检测跑几分钟，中途新增的作品本来也不该算「旧」。
         try:
@@ -3139,7 +3232,8 @@ def newcheck_worker(statuses=None, limit=0):
             NEWCHECK_STATE.update(running=True, done=0, total=len(items), stop=False,
                                   new=0, same=0, empty=0, fail=0, error="",
                                   last_error="", pausing=False,
-                                  statuses=[str(x) for x in (statuses or ()) if str(x)],
+                                  watch_paused=bool(watch_was_running),
+                                  filters=q,
                                   skipped=max(0, total_all - len(items)),
                                   started=time.strftime("%Y-%m-%d %H:%M:%S"), finished="")
         counts = {"new": 0, "same": 0, "empty": 0, "fail": 0}
@@ -3209,8 +3303,11 @@ def newcheck_worker(statuses=None, limit=0):
     except Exception as e:
         error = "%s: %s" % (type(e).__name__, e)
     finally:
+        # 追更一定要放回去（包括出错、手动停止）—— 用户要的是「查完再开始追更」
+        resumed = _watch_resume_after_check(watch_was_running)
         with _NEWCHECK_LOCK:
             NEWCHECK_STATE.update(running=False, pausing=False, error=error,
+                                  watch_paused=False, watch_resumed=bool(resumed),
                                   finished=time.strftime("%Y-%m-%d %H:%M:%S"))
 
 
@@ -6470,22 +6567,41 @@ class Handler(BaseHTTPRequestHandler):
                                  "error": "%s: %s" % (type(e).__name__, e)})
             return
 
-        # 新作品检测：启动 / 停止
+        # 新作品检测：启动 / 停止 / 清空结果
         if path == "/api/new_check":
             try:
                 length = int(self.headers.get("Content-Length", 0))
                 body = self.rfile.read(length).decode("utf-8")
                 data = json.loads(body) if body else {}
-                if (data.get("action") or "start").strip() == "stop":
+                act = (data.get("action") or "start").strip()
+                if act == "stop":
                     with _NEWCHECK_LOCK:
                         NEWCHECK_STATE["stop"] = True
                     self._send_json({"ok": True, "stopping": True})
                     return
+                if act == "clear":
+                    # 只清记录，不动正在跑的任务（跑着的时候前端也会拦住）
+                    with _NEWCHECK_LOCK:
+                        if NEWCHECK_STATE.get("running"):
+                            self._send_json({"ok": False, "error": "正在检测，等它跑完再清"})
+                            return
+                        _NEWCHECK_CACHE.clear()
+                        NEWCHECK_STATE.update(done=0, total=0, new=0, same=0,
+                                              empty=0, fail=0, error="", last_error="",
+                                              started="", finished="", skipped=0)
+                    _newcheck_cache_save()
+                    self._send_json({"ok": True, "cleared": True})
+                    return
+                # 范围 = 和导出页同一套筛选（filters），老的 statuses 仍收（兼容旧页面缓存）
+                filters = data.get("filters")
+                if not isinstance(filters, dict):
+                    filters = {}
                 sts = data.get("statuses")
                 if isinstance(sts, str):
                     sts = [x for x in re.split(r"[,，;；\s]+", sts) if x]
-                if not isinstance(sts, list):
-                    sts = []
+                if isinstance(sts, list) and sts:
+                    filters = dict(filters)
+                    filters["status"] = [str(x) for x in sts if str(x).strip()]
                 try:
                     limit = int(data.get("limit") or 0)
                 except (TypeError, ValueError):
@@ -6508,8 +6624,9 @@ class Handler(BaseHTTPRequestHandler):
                     # 抢位必须在本线程的锁里完成：放到 worker 里设 running，
                     # 连点两次时第二发看到的还是 False，会起两个线程，请求速率翻倍
                     NEWCHECK_STATE.update(running=True, stop=False)
-                threading.Thread(target=newcheck_worker, args=(sts, limit), daemon=True).start()
-                self._send_json({"ok": True, "statuses": sts, "limit": limit,
+                threading.Thread(target=newcheck_worker,
+                                 args=(filters, limit), daemon=True).start()
+                self._send_json({"ok": True, "filters": filters, "limit": limit,
                                  "interval": NEWCHECK_INTERVAL})
             except Exception as e:
                 self._send_json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 500)

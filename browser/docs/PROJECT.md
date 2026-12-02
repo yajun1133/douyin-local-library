@@ -239,8 +239,8 @@ workKindOf(w)    // 按动图段数归类：1 段 → live_single，≥2 段 →
 | `/api/latest_work` | GET | `uid` | 联网查这位作者**最新一条作品的发布时间**（登录态 + a_bogus 签名打 `aweme/post`，3.12 子进程 `latest_helper.py`）→ `{ok, uid, latest:"YYYY-MM-DD HH:MM", at}`；查不到时 `{ok:false, empty, error}`，`empty:true` = 对方根本没有公开作品（不是失败）。结果落 `data/latest_work.json` |
 | `/api/latest_refresh` | POST | `{action:start\|stop, limit, force?}` | 后台批量查发布时间（`latest_worker`：3.5s±jitter、≤100/轮、**每 25 个停 30 秒**、连续 8 个失败熔断、7 天内查过的跳过；`force:true` 忽略 TTL 全量重查） |
 | `/api/latest_status` | GET | — | `{running, done, total, succeeded, failed, empty, dead, skipped, pausing, error, last_error, cached, ttl_days}`；`empty` = 无公开作品、`dead` = SEC_UID 已失效（两者都不计失败、不进熔断），`pausing` = 正在那 30 秒空档里，`last_error` = 最近一个真失败账号的「昵称：原因」 |
-| `/api/new_check` | POST | `{action:start\|stop, statuses?:[], limit?}` | 新作品检测：start 起后台线程（`newcheck_worker`），`statuses` 为空 = 全部有 SEC_UID 的号，`limit` 为空/0 = 单轮上限 600。**「查发布时间」在跑时拒绝启动**（同一个登录态，同时跑等于请求密度翻倍）。start 抢位在本线程锁内完成，连点两次不会起两个线程 |
-| `/api/new_check/status` | GET | — | `{running, done, total, new, same, empty, fail, error, last_error, pausing, started, finished, counts{}, results[]}`；`results[]` 每行 `{uid, nickname, status, cover, kind, new_n, page_n, page_full, douyin_latest, douyin_ts, douyin_count, local_latest, local_count, method, reason, unban, revealed, at}`，`kind` 四选一 `new/same/empty/fail`。昵称/状态/封面/本地作品数按**当下**的库刷新，结论仍是检测那次算的 |
+| `/api/new_check` | POST | `{action:start\|stop\|clear, filters?:{}, limit?}` | 新作品检测：start 起后台线程（`newcheck_worker`）。**范围走 `filters`**，形状同导出页（`{level:[],status:[],tag:[],freq:[],watch:[],cover:[],latest_after,latest_before,match:{level:'or'\|'not',…}}`），判定直接调 `_attr_uids` → `_build_attr_tests`（四处筛选同一份口径）；不传 = 全部有 SEC_UID 的号。start 会**先清空上一批结果**并**暂停追更**（跑完/出错/手动停止都会在 finally 里重新拉起）。`limit` 为空/0 = 不限，否则封顶 600。**「查发布时间」在跑时拒绝启动**。start 抢位在本线程锁内完成，连点两次不会起两个线程 |
+| `/api/new_check/status` | GET | — | `{running, done, total, new, same, empty, fail, error, last_error, pausing, filters{}, watch_paused, watch_resumed, started, finished, counts{}, results[]}`；`results[]` 每行 `{uid, nickname, status, cover, kind, new_n, page_n, page_full, douyin_latest, douyin_ts, douyin_count, local_latest, local_count, method, reason, unban, revealed, at}`，`kind` 四选一 `new/same/empty/fail`。昵称/状态/封面/本地作品数按**当下**的库刷新，结论仍是检测那次算的 |
 | `/api/fetch_profile` | POST | `{sec_uid?, uid?}`（给一个就够，优先 uid） | 先走**登录态** `profile/other`（`profile_helper.py` 常驻 3.12 子进程）→ `{ok, uid, sec_uid, nickname, douyin_id, signature, follower_count, aweme_count, source:'login'}`；失败降级公开接口 → `source:'public'` + `partial:true`（拿不到简介）。`sec_uid` 支持整条主页网址（`norm_sec_uid()` 抽纯 id） |
 | `/api/batch_profile` | POST | `{action: start\|stop, fields?, skip_status?, order?}` | 启动/停止「批量获取资料」后台任务。`fields` 要写哪些字段（默认全部 `nickname/douyin_id/signature`，传空数组会回落成全选）；`skip_status` 跳过哪些状态的账号（默认 `["禁言/封号","注销"]`，可选值限 `BATCH_SKIPPABLE`）；`order` 排序（`added` 默认/`added_asc`/`work_count`/`latest`/`earliest`/`nickname`）。已在跑时再 start 返回 409 + `already:true`；结果落盘 `batch_result.json` |
 | `/api/batch_preview` | POST | 同上三个参数 | 按设置**预演**：返回 `{all, total, skipped, statuses, options}`，不真跑。前端用它显示「共 N 个 · 本次将获取 M 个（跳过 K 个）」 |
@@ -826,6 +826,12 @@ PY="C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.ex
 
 > 2026-11-04 整理：这一节长期超出「只留 10 条」的容量，改成按时间倒序保留近期改动。
 > 更早的逐版本明细在 `本地 _archive/ 下的历史详述（含真实账号信息，未随仓库发布）` 的「附录：文档更新记录」。
+
+- **2026-11-18 新作品检测第二轮：范围照搬筛选、每轮清旧结果、检测期间暂停追更**
+  ① **范围改成「照搬筛选」**（用户原话：「这个选账号的逻辑就和筛选一样，你直接把筛选照搬过来就行」）：面板里那排状态 chip 换成 7 行筛选（等级 / 状态 / 标签 / 频率 / 追更 / 封面 / 最后下载），每行左边一颗 ＋/－ 圆钮（直接套 `.export-match` / `.em-btn` 那套配色），语义和导出页完全一致。**关键不是长得像，而是判定走同一个函数**：前端把 `filters` 发给 `/api/new_check`，服务端 `_newcheck_filter_q()` 翻成 query 形状交给 `_attr_uids()` → `_build_attr_tests()` —— 导出 / 全部作者 / 新下载 / 这里四处共用，以后只有一处要改。
+  ② **每轮开始清掉上一批结果**：用户勾「禁言/封号」跑完，看到表里还挂着上次查的「正常」号（小猫愈、yyyyyyyy_ 那批），以为是筛选没生效 —— 其实是 `_NEWCHECK_CACHE` 跨轮累积。现在 start 先 `clear()` 再扫；另加一颗 **「清空结果」** 按钮（`action:clear`，正在跑时前端和服务端都会拦住）。
+  ③ **检测期间暂停追更，跑完自动恢复**（用户：「查新作品检测的时候，就先暂停追更……同时进行会导致账号频繁」）：worker 开头 `_watch_pause_for_check()`（taskkill + 等进程真的退出，最多 8 秒），`finally` 里 `_watch_resume_after_check()` 拉起来；状态里回 `watch_paused` / `watch_resumed`，面板显示「追更已暂停（跑完自动恢复）」，结束提示带「追更已恢复」。
+  ④ **验证**：真机 `filters={status:["禁言/封号"]}, limit=2` —— 表里只有 2 位、都是禁言/封号（上一批 48 条已清），跑的过程中 `/api/watch/status` 的 `running=false`、跑完变回 `running=true`（新 pid），`watch_resumed=true`；`action:clear` 后 `results` 空。`selftest_ui [11]` 扩到 18 项（筛选七行 / ＋－圆钮 / 摘要文案 / 最后下载档位换算）全过。
 
 - **2026-11-18 批量获取资料里加「新作品检测」：一次接口判 有更新 / 没更新 / 没作品 / 没查到**
   ① **为什么单独做一块**：原来那三颗按钮（开始获取 / 数作品 / 查发布时间）都不是回答「这个号有没有本地还没有的作品」。数作品只给一个数字、查发布时间只给一个时间，还得自己跟本地比；而用户真正要做的是「挑一批号（比如禁言/封号那 205 个）看看谁解封了、谁复更了」。

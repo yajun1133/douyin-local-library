@@ -67,7 +67,8 @@ try {
     const EXPORTS = '\n;globalThis.__t = { uiFields, state, previewRowHtml, ndAuthorHead, ndCard,'
         + ' altSortedGroups, authorCardHtml, authorRowHtml, wvRenderTable, uiFieldsSectionHtml,'
         + ' uiToggleField, uiSaveFields, wvRenderAccounts, queueState, renderQueue,'
-        + ' ncState, ncRender, ncRenderChips, ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml };';
+        + ' ncState, ncRender, ncRenderFilterRows, ncUpdateScopeSum, ncLatestRange,'
+        + ' ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
     console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
@@ -334,7 +335,7 @@ console.log('\n[11] 新作品检测：四类分栏 + 横栏/卡片两种视图 +
 // 2026-11-18 用户要求：「扫完之后把作者列在下面并分好类：有更新/没作品/没更新，
 // 列成一个横栏可以让我点击切换类（类似追更那边的样式），也要横栏和卡片两种」。
 const ncEls = {};
-['ncBody', 'ncFilters', 'ncSub', 'ncRunBtn', 'ncStopBtn', 'ncViewBtns', 'ncStatusChips']
+['ncBody', 'ncFilters', 'ncSub', 'ncRunBtn', 'ncStopBtn', 'ncViewBtns', 'ncFilterRows', 'ncScopeSum']
     .forEach((id) => { ncEls[id] = el(); });
 const prevGet2 = sandbox.document.getElementById;
 sandbox.document.getElementById = (id) => ncEls[id] || prevGet2(id);
@@ -391,10 +392,37 @@ T.ncRender();
 chk('检测中：头部显示进度', String(ncEls.ncSub.textContent || '').indexOf('检测中 3/10') >= 0,
     ncEls.ncSub.textContent);
 chk('检测中：开始按钮锁住', ncEls.ncRunBtn.disabled === true, ncEls.ncRunBtn.disabled);
-ncEls.ncStatusChips.innerHTML = '';
-T.ncRenderChips();
-chk('范围 chip 都画出来了', (ncEls.ncStatusChips.innerHTML || '').indexOf('禁言/封号') >= 0,
-    ncEls.ncStatusChips.innerHTML);
+// 范围 = 照搬筛选（2026-11-18）：7 行，每行一个 ＋/－ 圆钮 + 值
+sandbox.document.getElementById('ncFilterRows').innerHTML = '';
+T.ncRenderFilterRows();
+const frows = ncEls.ncFilterRows.innerHTML || '';
+chk('筛选七行都在（等级/状态/标签/频率/追更/封面/最后下载）',
+    ['等级', '状态', '标签', '频率', '追更', '封面', '最后下载'].every((t) => frows.indexOf('>' + t + '<') >= 0), frows.slice(0, 200));
+chk('每行带 ＋/－ 圆钮（和导出页同一套 .export-match）',
+    (frows.match(/class="export-match"/g) || []).length === 6,
+    (frows.match(/class="export-match"/g) || []).length);
+chk('状态行里能勾「禁言/封号」', frows.indexOf('value="禁言/封号"') >= 0, '');
+chk('范围摘要默认写「全部账号」', (ncEls.ncScopeSum.textContent || '') === '全部账号', ncEls.ncScopeSum.textContent);
+// 勾一个状态 → 摘要要跟着变，并且带上「去掉」/纯值
+T.ncState.filters = { status: ['禁言/封号'] };
+T.ncState.match = { status: 'or' };
+T.ncUpdateScopeSum();
+chk('勾了状态 → 摘要写「状态=禁言/封号」',
+    (ncEls.ncScopeSum.textContent || '').indexOf('状态=禁言/封号') >= 0, ncEls.ncScopeSum.textContent);
+T.ncState.match = { status: 'not' };
+T.ncUpdateScopeSum();
+chk('切成 － → 摘要写「去掉 状态=…」',
+    (ncEls.ncScopeSum.textContent || '').indexOf('去掉 状态=') >= 0, ncEls.ncScopeSum.textContent);
+T.ncState.match = {}; T.ncState.filters = {};
+// 最后下载档位 → 日期（服务端只认 latest_after / latest_before）
+T.ncState.latest = 'today';
+const rgToday = T.ncLatestRange();
+chk('最后下载=今天 → latest_after 是今天的日期、before 空',
+    /^\d{4}-\d{2}-\d{2}$/.test(rgToday.after) && rgToday.before === '', rgToday);
+T.ncState.latest = 'old';
+const rgOld = T.ncLatestRange();
+chk('最后下载=30 天前 → before 有值、after 空', !!rgOld.before && !rgOld.after, rgOld);
+T.ncState.latest = '';
 sandbox.document.getElementById = prevGet2;
 
 console.log('\n========================');

@@ -13,7 +13,7 @@
 | `cache/` | 缩略图 / 转码 / 封面。删了会按需重建 | 可以，但 `cover_cache`（封面）**别删** |
 | `backup/` | `user_data.json` 的自动备份（3 分钟一份，留 200 份） | 建议留着 |
 | `export/` | SEC_UID 导出 txt、下载/收藏汇总表（补 SEC_UID 的脚本读这里） | 可以，表别删 |
-| `docs/` | `README.md` 使用说明 · `PROJECT.md` 开发文档 · `HANDOVER.md` 交接上下文 | 可以 |
+| `docs/` | `GUIDE.md`（本手册）· `PROJECT.md` 开发文档 · `CONFIG.md` 配置速查 · `HANDOVER.md` 交接上下文；`archive/` 是审查报告与旧版，不用看 | 可以 |
 
 ## 常见事怎么办
 

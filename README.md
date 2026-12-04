@@ -62,11 +62,13 @@ douyin-local-library/
 │  │  ├─ download_db.py             下载记录小库（SQLite）
 │  │  ├─ watch_core.py             📡 追更内核：按作者轮询 / 判重 / 直连下载（不经过 DouK）
 │  │  ├─ watch.py                  追更 CLI 与常驻进程
+│  │  ├─ newcheck.py               「有没有新作品」的判定（纯函数，四类结论）
+│  │  ├─ latest_helper.py          3.12 常驻子进程：查发布时间 / 第一页作品 ID（需下载器 lib）
 │  │  ├─ paths.py                   唯一的路径来源
 │  │  └─ web/                       前端：index.html / app.js / style.css
 │  ├─ tools/                        独立小脚本：清缓存、恢复备份、黑名单、补 SEC_UID、按作者补下历史作品、修图文项（实况/动图/低画质）
 │  │  └─ legacy/                    历史脚本（已归档，不再维护）
-│  ├─ docs/                         GUIDE / README / PROJECT / HANDOVER / archive
+│  ├─ docs/                         GUIDE / PROJECT / CONFIG / HANDOVER；archive/ 放一次性报告与旧版
 │  └─ data/ cache/ backup/ export/ recycle-bin/     运行时生成，不入库
 └─ douyin-author-marker/
    ├─ extension/                    Chrome MV3 扩展源码
@@ -89,14 +91,15 @@ douyin-local-library/
 
 ## 文档
 
+`browser/docs/` 下**只放四份活文档**（会随代码一起更新）；一次性报告和旧版文档在 `archive/`，不是维护对象。
+
 | 想知道 | 看 |
 | --- | --- |
-| 某个功能怎么用 | [`browser/docs/GUIDE.md`](browser/docs/GUIDE.md) |
-| 界面总览、快速上手 | [`browser/docs/README.md`](browser/docs/README.md) |
-| 目录 / 接口 / 数据结构 / 踩坑 | [`browser/docs/PROJECT.md`](browser/docs/PROJECT.md) |
+| 某个功能怎么用、出问题怎么办 | [`browser/docs/GUIDE.md`](browser/docs/GUIDE.md) |
+| 目录 / 接口 / 数据结构 / 踩坑 / 设计决策 | [`browser/docs/PROJECT.md`](browser/docs/PROJECT.md) |
 | **配置项大全、模块清单、curl 示例** | [`browser/docs/CONFIG.md`](browser/docs/CONFIG.md) |
-| **已知缺陷与风险点（含位置/触发/影响）** | [`browser/docs/AUDIT-2026-11-06.md`](browser/docs/AUDIT-2026-11-06.md) |
-| 接手项目（硬约束、常用命令） | [`browser/docs/HANDOVER.md`](browser/docs/HANDOVER.md) |
+| 接手项目（现状、硬约束、常用命令） | [`browser/docs/HANDOVER.md`](browser/docs/HANDOVER.md) |
+| 审查报告 / 旧版文档（只读，不维护） | [`browser/docs/archive/`](browser/docs/archive/README.md) |
 | 插件怎么装 | [`douyin-author-marker/INSTALL.md`](douyin-author-marker/INSTALL.md) |
 
 ---

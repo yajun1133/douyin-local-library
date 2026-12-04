@@ -73,7 +73,7 @@ D:/ai_Project/douyin-local-library/browser/          ← 项目根（只放启�
 ├── export/              # SEC_UID 导出 txt（<类型>_<时间戳>.txt）
 ├── recycle-bin/            # 网页里删掉的作品（一批一个子目录，保留原「作者文件夹/文件名」结构）
 ├── backup/              # user_data.json 的自动/手动备份（auto / before-restore / bak）
-└── docs/              # PROJECT.md（本文档）/ HANDOVER.md（接手须知）/ README.md（简介）/ archive/（历史文档已移出仓库，本地保留在 _archive/）
+└── docs/              # 四份活文档：PROJECT.md（本文档）/ CONFIG.md / HANDOVER.md / GUIDE.md；archive/（一次性报告与旧版，不维护）
 ```
 
 > ⚠️ **路径只认 `src/paths.py`**：代码在 `src/`、前端在 `src/web/`、数据在 `data/`、缓存在 `cache/`、备份在 `backup/`、导出在 `export/`，全部由 `paths.py` 一处定义（`APP_ROOT = src 的上一级`）。
@@ -1083,6 +1083,11 @@ PY="C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.ex
 
 | 文件 | 内容 |
 |---|---|
+| `docs/archive/README.md` | 归档索引（哪份是什么、为什么归档、现在该看哪里） |
+| `docs/archive/AUDIT-2026-11-06.md` | 2026-11-06 代码审查（P0/P1/P2 + 当天整改记录）。一次性报告 |
+| `docs/archive/AUDIT-REMAINING-2026-11-14.md` | 2026-11-14 红队审计的剩余问题清单（H2 / M1–M9 / C1–C2） |
+| `docs/archive/CHANGELOG-2026-11-05之前.md` | 本附录 A 里 2026-11-05 及更早的条目（按原样搬出，不再更新） |
+| `docs/archive/README-2026-11-13-旧功能清单.md` | 被根 `README.md` + `GUIDE.md` 取代的旧功能清单（内容停在「追更四档」） |
 | `本地 _archive/ 下的历史详述（含真实账号信息，未随仓库发布）` | 精简前的第七章（详情页布局沿革 / 大小号组模型 / 资料补齐脚本）、第八章（49 条踩坑时间线）、第九章（旧验证方法，含 jsdom 套路）、附录（逐版本更新记录） |
 | `backup/文档_精简前_20261031-193458/` | 精简前四份文档的整份副本（PROJECT / README / 交接说明 / 说明） |
 

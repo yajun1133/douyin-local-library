@@ -107,11 +107,20 @@ browser/
 
 | 文件 | 内容 | 丢了会怎样 |
 |---|---|---|
-| `data/watch.json` | `authors[]`（`uid` / `sec_uid` / `nickname` / `enabled` / `interval` / `added_at` / `full_scan`）、`settings{}`、号池 `accounts[]` | **丢名单**——得重新一个一个加。详情页那条横栏和追更面板读写的是**同一份** |
-| `data/watch_state.json` | 每位作者的 `seen[]`（判重用）/ `last_ts` / `next_check` / `tier` / `fails` / `downloads` / `last_scan`，以及 `bulk` / `bulk_more` / `bulk_cursor` / `bulk_rounds` / `full_done_for`（全量补齐的进度锚点） | 只是进度：会从「本地最新作品」重建基线，最多把已有的当新作品查一遍（不会重下，下载前按四层判重挡住） |
+| `data/watch.json` | `authors[]`（`uid` / `sec_uid` / `nickname` / `enabled` / `interval` / `added_at` / `full_scan`，以及网页写的排队标记 `probe_now` / `rescan_now`）、`settings{}`、号池 `accounts[]`（含备注 `note`） | **丢名单**——得重新一个一个加。详情页那条横栏和追更面板读写的是**同一份** |
+| `data/watch_state.json` | 每位作者的 `seen[]`（判重用）/ `last_ts` / `next_check` / `tier` / `fails` / `downloads` / `last_scan` / `rescan_done`，以及 `bulk` / `bulk_more` / `bulk_cursor` / `bulk_rounds` / `full_done_for`（全量补齐的进度锚点） | 只是进度：会从「本地最新作品」重建基线，最多把已有的当新作品查一遍（不会重下，下载前按四层判重挡住） |
 
 `authors[]` 里两个字段专门管「全量补齐」：`full_scan:true`（加入时写入，表示还没全量扫过）+ `added_at`
 （`full_done_for == added_at` 才算做完，所以**同一位作者移出再加一次 = 重新全量扫一遍**）。
+
+**`interval`（每位作者的固定间隔）**：`0` = 按档位自动；非零下限 60 秒、**上限 30 天（2592000 秒）**，
+两处夹取都改过（`_watch_mark` / `add_batch`，2026-11-18 从 7 天放宽）。面板上的 9 档是
+自动 / 30 分钟 / 2 小时 / 6 小时 / 1 天 / 3 天 / 7 天 / 15 天 / 30 天。
+
+**网页怎么让追更「立刻做一件事」**：意图写在 `watch.json` 上（`probe_now` = 排到队首、
+`rescan_now` = 时间戳，让扫描进程切一次全量翻页），扫描进程读到就执行，**已消费的状态记在
+`watch_state.json`（`probe_now` 轮次 / `rescan_done`）**，它**不回头改 `watch.json`** ——
+两个进程同时写同一个文件必然互相覆盖（2026-11-18 账号池「停用只停一秒」就是这个机理）。
 
 `watch.json.settings` 默认值（`watch_core.DEFAULT_CFG`，面板上都能改；括号里是本机当前值）：
 
@@ -194,11 +203,12 @@ browser/
 | `paths.py` | 唯一路径源 | ✅ 打印当前生效路径 |
 | `douk_config.py` | 读写 DouK 的 `settings.json` / pyc 常量 | ✅ 需 **3.12**，stdin 收 JSON |
 | `profile_helper.py` | 登录态查资料（常驻子进程） | ✅ 需 3.12 |
-| `latest_helper.py` | 查「最新一条作品发布时间」 | ✅ 需 3.12 |
+| `latest_helper.py` | 3.12 常驻子进程：查「最新一条作品发布时间」；`items:true` 时改为返回**第一页每条作品的 ID 与时间 + 公开作品数**（新作品检测用） | ✅ 需 3.12 |
 | `fetch_favorites.py` | 抓收藏 / 喜欢列表 | ✅ 需 3.12 |
 | `query_uid_by_secuid.py` | sec_uid → uid / 昵称 / 抖音号 | ✅ 需 3.12 |
 | `watch_core.py` | 📡 追更核心：轮询 `aweme/post` → 判重 → 直连 CDN 下载 → 落 `data/watch_state.json`；另含号池（`pool_*`）、节奏分档、额度/熔断 | 被 server / watch.py import |
 | `watch.py` | 追更的 CLI 与常驻进程（`--list / --status / --add / --add-top / --remove / --scan / --dry / --loop`） | ✅ `python src/watch.py --status`（需 3.13） |
+| `newcheck.py` | 「有没有新作品」的**判定**：按作品 ID 比对 + 四类结论（有更新 / 没更新 / 没作品 / 没查到）+ `疑似解封` / `已转公开`。纯函数、不联网，`tools/selftest_newcheck.py` 直接 import 测 | 作为模块被 server 用 |
 
 ### `browser/tools/`（独立小脚本，不起服务也能跑）
 

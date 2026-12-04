@@ -493,9 +493,9 @@ workKindOf(w)    // 按动图段数归类：1 段 → live_single，≥2 段 →
 
 **入口只有两个，改的却是同一份名单**（`data/watch.json` 的 `authors`）：
 
-1. **作者详情页信息卡下面那条横栏**（`#watchBar`）—— 开关 `未追更 / 追更中 / 已暂停` + 间隔 chips（自动/15 分钟/30 分钟/1 小时）+ 状态行（`约 8 分钟后检查 · 已自动下载 3 个`）。整条随状态变色（`.watch-bar.on/.paused`）。**只换这一条（`paintWatchBar()`），绝不整块重绘 `detailTop`** —— 重绘会把滚动位置、正在播的视频、展开的历史浮层全冲掉。
+1. **作者详情页信息卡下面那条横栏**（`#watchBar`）—— 开关 `未追更 / 追更中 / 已暂停` + 间隔 chips（9 档：自动 / 30 分钟 / 2 小时 / 6 小时 / 1 天 / 3 天 / 7 天 / 15 天 / 30 天，2026-11-18 改）+ 最右边 `⚡ 立即全扫` + 状态行（`约 8 分钟后检查 · 已自动下载 3 个`）。整条随状态变色（`.watch-bar.on/.paused`）。**只换这一条（`paintWatchBar()`），绝不整块重绘 `detailTop`** —— 重绘会把滚动位置、正在播的视频、展开的历史浮层全冲掉。
    - 状态**不进 `user_data.json`**：`/api/author` 每次一并返回 `watching / watch_enabled / watch_interval / watch_next / watch_last / watch_downloads`，所以刷新页面、从列表/大小号/收藏换条路点进来都是对的，前端也不用另问一次。
-   - 未追更时 4 个 chip 置灰（先开追更才能设间隔）；没 SEC_UID 的作者按钮可点但明确拒绝（加进名单也下载不了）。
+   - 未追更时 9 个 chip 置灰（先开追更才能设间隔）；没 SEC_UID 的作者按钮可点但明确拒绝（加进名单也下载不了）。`⚡ 立即全扫` 只在名单里出现，写的是 `watch.json` 的 `probe_now` + `rescan_now`（详见附录 A 2026-11-18 那条）。
 2. **左侧「功能」栏的「📡 追更」**（`#featureList` 的 `data-action="watch"`，角标是名单人数）—— 启停、账号池、节奏设置、日志，以及**整张名单**。
 
 **2026-11-08：不再是单独一页。** 原来顶栏有颗「📡 追更」按钮 `window.open('/watch','_blank')`，追更面板是独立的 `src/web/watch.html`。现在并成主界面的一个视图 `#watchView`（`state.view = 'watch'`），走和其它视图完全一样的 `hideAllViews()` / `animateViewEnter()` / `rememberViewScroll()` 那一套；`watch.html` 已删除，`GET /watch` 改成 **302 → `/#watch`**（保旧书签），`app.js` 启动时认 `#watch` 落到追更视图后立刻 `replaceState` 抹掉 hash。
@@ -671,6 +671,30 @@ DouK 的 `IMAGE_INDEX = -1` / `VIDEO_INDEX = -1` 就是取最后一份。之前�
 
 命中就整条移进回收站，再用修好的下载器重下（不留多余的封面图）。2026-11-08 用它修了 11 条
 （其中一条 17 项的图文帖）。
+
+---
+
+### 7. 🧰 批量获取资料（`#batchView`，含 🆕 新作品检测）
+
+侧边栏「功能 → 🧰 批量获取资料」。一页四块，**互不依赖、各有各的按钮**：
+
+| 块 | 做什么 | 接口 | 会不会写数据 |
+|---|---|---|---|
+| 批量获取资料 | 补昵称 / 抖音号 / 简介（冲突进「待确认」） | `/api/batch_profile` | 写 `user_data.json` |
+| 数作品 | 读抖音主页的公开作品数，和本地对账 | `/api/latest_refresh` 的 count 模式 | 只写缓存 |
+| 查发布时间 | 查最新一条作品的发布时间 | `/api/latest_refresh` | 只写缓存 |
+| **🆕 新作品检测** | 判「这批号有没有本地还没有的作品」 | `/api/new_check` + `/api/new_check/status` | 只写 `data/new_check.json` |
+
+**新作品检测（2026-11-18）的四条口径**（改这块先看这几条）：
+
+1. **判新按作品 ID，不按日期**：一个号只打**一次** `aweme/post`（第一页 18 条），拿 `aweme_id` + `create_time`，和「已下载 ID 全集」比（`WC.douk_id_set() | WC.watch_downloaded_ids()`）。本地 `works` 只有「年-月-日」，同一天发两条靠日期分不出来。两个 ID 来源都读不到才退回按日期，并在 `method="date"` 上标明。
+2. **四类结论，不是三类**：`new` 有更新 / `same` 没更新 / `empty` 没作品（`aweme_count == 0`）/ `fail` 没查到（HTTP 错、SEC_UID 失效、主页有作品却返回空=像被风控）。**「没作品」和「没查到」必须分开**，否则一拨私密号会被当成被限流、把熔断打崩。判定全在 `src/newcheck.py`（纯函数，不联网），`tools/selftest_newcheck.py` 直接 import 测。
+3. **范围 = 和导出页同一套筛选**（7 行：等级 / 状态 / 标签 / 频率 / 追更 / 封面 / 最后下载，每行 ＋/－）。判定**不在前端重写**：`_newcheck_filter_q()` 把前端 `filters` 翻成 query 形状，交给 `_attr_uids()` → `_build_attr_tests()` —— 导出 / 全部作者 / 新下载 / 这里四处共用一份。
+4. **每轮先清空上一批结果**（`_NEWCHECK_CACHE.clear()`），并**暂停追更**、`finally` 里恢复（`_watch_pause_for_check` / `_watch_resume_after_check`）。两条链路共用同一批登录态，同时跑等于请求密度翻倍。
+
+界面：`#ncPanel` 独立一张卡，四类胶囊（带计数）+ 横栏 / 卡片两种视图（存 `localStorage`），行/卡点一下进作者详情页；两个恢复信号分开标 —— 禁言/封号·注销扫到新作品 → `疑似解封`（`unban`），私密账号扫到新作品 → `已转公开`（`revealed`），**都不自动改用户的状态标注**。
+
+节奏照抄「查发布时间」：3.5 秒/个 ±12% 抖动、每 25 个停 30 秒、连续 8 个「没查到」熔断。单轮上限可选 50 / 200 / 600 / 不限（服务端封顶 600；「不限」= 这一轮跑完为止，可随时停止）。**「查发布时间」在跑时拒绝启动**。全程只读接口，不下载任何东西。
 
 ---
 

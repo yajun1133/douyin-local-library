@@ -569,7 +569,7 @@ GET /refresh                                   手动重建索引
    8723 的 `/api/create_author`，那一步会**真的写 `user_data.json`** 并联网查资料。
    这是设计功能（插件里点「＋ 待下载」时自动建档），不是漏洞，但要知道它会落盘。
 
-修法在 `browser/docs/AUDIT-2026-11-06.md` 的 A4 条（收紧 Origin 校验 + POST 加异常兜底）。
+修法在 `browser/docs/archive/AUDIT-2026-11-06.md` 的 A4 条（收紧 Origin 校验 + POST 加异常兜底）。
 
 继续往下 `config.json` 里全是**绝对路径**，项目目录一挪就要改；
 完整字段表见 `browser/docs/CONFIG.md` 第五节。

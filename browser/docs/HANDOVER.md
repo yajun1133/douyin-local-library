@@ -42,7 +42,7 @@ curl -s --noproxy 127.0.0.1 http://127.0.0.1:8723/api/meta
 ```
 
 - 作者数 / 星标 / 标签云 都在这个接口；口径说明见 `PROJECT.md` 第一章
-- 2026-11-19 核对：前端 **c193** · 账号 **2484** · 星标 **141** · `py_compile` / `node --check` 通过 · 自测 `selftest_watch` 181 / `selftest_ui` 96 / `selftest_newcheck` 27 全过（数字会变，只作核对基准）
+- 2026-11-19 核对：前端 **c194** · 账号 **2484** · 星标 **141** · `py_compile` / `node --check` 通过 · 自测 `selftest_watch` 193 / `selftest_ui` 98 / `selftest_newcheck` 27 全过（数字会变，只作核对基准）
 - 2026-11-13 核对：前端仍 **c176**（本轮只有后端改动）· `py_compile`（3.12 / 3.13）通过 · 追更自检 `tools/selftest_watch.py` **181 项全过**（另：`selftest_ui.js` 96 项、`selftest_newcheck.py` 27 项）
 - 2026-11-12 核对：账号 **2311** · 星标 **133** · 前端 **c176** · `py_compile` / `node --check` 均通过
 - 2026-11-04 的改动集中在：新下载筛选（c124）、G 盘老作品并入（15,298 个文件）、封面指针修复（202 位）、身份字段补齐。细节见 `PROJECT.md` 附录 A 前几条
@@ -61,6 +61,7 @@ curl -s --noproxy 127.0.0.1 http://127.0.0.1:8723/api/meta
 - **2026-11-12 追更「空描述作品被同名文件吞掉」**（用户报：某作者在追更里检查了好几遍，最新那条就是不下来）。根因是**两把尺子不一致**：接口给的作品 `desc` 是空串（作者没写文案），命名时描述段留空 → 同一天两条无文案作品算出**同一个文件名** `日期-昵称-`；而判重 `is_known()` 又是拿「同一天 + 空描述」去比库索引 → 第二条被认成「已有」直接跳过，`last_ts` 还被推到它的 `create_time`，此后永远不再重试（作品数还刚好和抖音一致，表面看不出来）。
   修法四条，缺一条都会复发：① `douk_detail_name()` 描述清洗后为空时用**作品 ID** 顶描述段（DouK 自己也是这么生成的，库里 `日期-昵称-<19 位ID>.mp4` 就是它的产物）；② `is_known()` 对空描述**直接返回 False**，不按文件名判重（空描述作品在名字里没有身份，同一天两条必然张冠李戴）；③ `download_aweme()` 加撞名保护 —— 同名文件已在、但名字里没有本条作品的 ID → 换名 `名字_<ID>` 落盘，绝不静默当「已下载」；④ 新增第四层判重 `watch_downloaded_ids()`（`watch_downloads.jsonl` 的 `aid` + 文件名里的 ID），配合 DouK 记录表认人。**`record_download()` 现在必须带 `aid=`**，别再只传位置参数。自检 `tools/selftest_watch.py [19]` 覆盖这条链路。
 - **2026-11-18 账号池「停用只停一秒又自己启用」= 两个进程抢写同一份文件**：`watch.py` 是独立进程，启动时把 `watch_accounts.json` 读进 `AccountPool.d`，每查完一位作者就**整份写回**，把面板刚写的 `enabled=false` 冲掉。修法是 `AccountPool.save()` **按字段合并**：档案字段（`label/note/cookie/browser_info/enabled/added_at`）以磁盘为准，运行时计数（`ok/fail/ok_today/fail_today/cool_until/ban_level/req_today/req_day/last_error`）保留内存；合并必须走**只读**的 `_read_pool_file()`，不能走带「首次自动导入默认号」副作用的 `load_pool()`。同批：号池面板只看**今日**成功/失败（`ok_today/fail_today`）、每个号加了 `note` 备注。**改完 `watch_core.py` 必须重启 watch.py**。
+- **2026-11-19 「立即全扫」不再要求作者在追更名单里**：不在名单 → 写 `data/scan_once/<毫秒>_<uid>.json`，常驻进程扫完即删，不进名单、不写基线。因为「一请求一文件」才没有共享写竞争；别改成「一个队列 JSON」（server 追加、watch.py 消费，必互相覆盖）。顺手踩到 `delay_sec or 600` 把 0 吃掉的坑，验证时注意。
 - **2026-11-18 新作品检测**（批量获取资料页）：一个号只打一次 `aweme/post` 第一页，按**作品 ID** 和「已下载 ID 全集」比，分 有更新 / 没更新 / 没作品 / 没查到；范围走和导出页同一套筛选；每轮先清旧结果、**检测期间暂停追更**（`finally` 恢复）。判定在 `src/newcheck.py`（纯函数）。详见 `PROJECT.md` 七.7。
 - **2026-11-18 追更横栏间隔改 9 档 + `⚡ 立即全扫`**：interval 上限从 7 天放宽到 30 天（`_watch_mark` / `add_batch` 两处夹取都要改，否则选 30 天会被悄悄改成 7 天）。立即全扫 = 往 `watch.json` 写 `probe_now` + `rescan_now`，扫描进程消费后把记号写进 `watch_state.json`（`rescan_done`），**不回头改 watch.json**。
 - **2026-11-18 「同一天、同一句文案的两条作品被并成一条」**：`/api/new_downloads` 的聚合键从 `(作者, 日期, 描述)` 改成**再带作品 ID**。判断「这几张文件算不算同一条作品」必须看 ID —— 日期 + 描述在「同天同文案」时没有区分力。回收站恢复的 `exist_keys` 同样要带 `aid`。

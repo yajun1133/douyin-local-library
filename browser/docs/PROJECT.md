@@ -66,7 +66,8 @@ D:/ai_Project/douyin-local-library/browser/          ← 项目根（只放启�
 │   ├── download_log.db     # 下载记录库（每个文件的 rel/uid/mtime），「🆕 新下载」的数据源
 │   ├── 回收站.json        # 删掉的批次（被删作品的完整 JSON + 文件清单），恢复要用；删光自动空
 │   ├── 删除记录.jsonl     # 流水账：每次删/移入回收站记一行（时间/uid/昵称/作品/批次/mode）
-│   └── batch_result.json   # 批量获取资料的结果（前端取走即删，正常不存在）
+│   ├── batch_result.json   # 批量获取资料的结果（前端取走即删，正常不存在）
+│   └── scan_once/          # 「一次性全扫」的请求文件（一请求一个 json，扫完即删）
 ├── cache/              # 删了会按需重建，不影响任何标注
 │   ├── thumb_cache/        # 视频首帧缩略图（上限 2GB，自动淘汰最久没用的）
 │   ├── trans_cache/        # HEVC→H.264 转码产物（上限 6GB）
@@ -496,7 +497,7 @@ workKindOf(w)    // 按动图段数归类：1 段 → live_single，≥2 段 →
 
 1. **作者详情页信息卡下面那条横栏**（`#watchBar`）—— 开关 `未追更 / 追更中 / 已暂停` + 间隔 chips（9 档：自动 / 30 分钟 / 2 小时 / 6 小时 / 1 天 / 3 天 / 7 天 / 15 天 / 30 天，2026-11-18 改）+ 最右边 `⚡ 立即全扫` + 状态行（`约 8 分钟后检查 · 已自动下载 3 个`）。整条随状态变色（`.watch-bar.on/.paused`）。**只换这一条（`paintWatchBar()`），绝不整块重绘 `detailTop`** —— 重绘会把滚动位置、正在播的视频、展开的历史浮层全冲掉。
    - 状态**不进 `user_data.json`**：`/api/author` 每次一并返回 `watching / watch_enabled / watch_interval / watch_next / watch_last / watch_downloads`，所以刷新页面、从列表/大小号/收藏换条路点进来都是对的，前端也不用另问一次。
-   - 未追更时 9 个 chip 置灰（先开追更才能设间隔）；没 SEC_UID 的作者按钮可点但明确拒绝（加进名单也下载不了）。`⚡ 立即全扫` 只在名单里出现，写的是 `watch.json` 的 `probe_now` + `rescan_now`（详见附录 A 2026-11-18 那条）。
+   - 未追更时 9 个 chip 置灰（先开追更才能设间隔）；没 SEC_UID 的作者按钮可点但明确拒绝（加进名单也下载不了）。`⚡ 立即全扫` **不要求追更**（2026-11-19 用户口径：「就算他不在追更，也可以立即全扫，我只是扫一下他作品」）：在名单里 → 写 `watch.json` 的 `probe_now` + `rescan_now`，排队首 + 全量；不在名单 → 排一个**一次性请求**（`data/scan_once/<毫秒>_<uid>.json`），由常驻进程执行，扫完删文件、清临时 state，**不进名单、不写基线、之后不会再查他**（详见附录 A 2026-11-19 那条）。
 2. **左侧「功能」栏的「📡 追更」**（`#featureList` 的 `data-action="watch"`，角标是名单人数）—— 启停、账号池、节奏设置、日志，以及**整张名单**。
 
 **2026-11-08：不再是单独一页。** 原来顶栏有颗「📡 追更」按钮 `window.open('/watch','_blank')`，追更面板是独立的 `src/web/watch.html`。现在并成主界面的一个视图 `#watchView`（`state.view = 'watch'`），走和其它视图完全一样的 `hideAllViews()` / `animateViewEnter()` / `rememberViewScroll()` 那一套；`watch.html` 已删除，`GET /watch` 改成 **302 → `/#watch`**（保旧书签），`app.js` 启动时认 `#watch` 落到追更视图后立刻 `replaceState` 抹掉 hash。
@@ -850,6 +851,14 @@ PY="C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.ex
 ## 附录 A：最近改动（倒序，最近的在前）
 
 > 2026-11-19 整理：本节**只留 2026-11-06 之后**的改动（按时间倒序）。更早的条目原样搬到 [`archive/CHANGELOG-2026-11-05之前.md`](archive/CHANGELOG-2026-11-05之前.md)；更早的逐版本明细还在 `本地 _archive/ 下的历史详述（含真实账号信息，未随仓库发布）`。
+
+- **2026-11-19 「⚡ 立即全扫」不再要求作者在追更名单里（一次性全扫）**
+  ① **口径**：用户原话「就算这个作者不在追更，就是他不是追更里面的，也可以立即全扫。我只是扫一下他作品，不是非要追更他」。原来按钮只在 `watching` 时渲染、服务端也只在 `watch.json.authors` 里找 uid，不在名单直接报错。
+  ② **实现**：`request_scan_once()` 写**一个独立小文件** `data/scan_once/<毫秒>_<uid>.json`（一请求一文件，谁创建谁删；不用共享队列 JSON —— server 追加、watch.py 消费，同一个文件两个写者必然互相覆盖，账号池「停用只停一秒」就是这机理）。常驻进程 `watch.py` 的 `_run_once_scans()` 每轮开头先清这些请求：建作者目录（`ensure_author_dir`）→ 补 `lib_folders[uid]`（刚建的目录还不在 `data.json` 里，不补的话 `scan_round` 会认为「没地方落盘」跳过翻页）→ 用合成名单项（`full_scan=True`、`added_at="once:<token>"`）跑 `scan_round` 直到 `bulk=False` → 删请求文件、清掉临时 state 条目。
+  ③ **不污染**：不写 `watch.json`；临时 state 用完即删（用户以后真把 TA 加进追更时，按全量重新扫）；名单为空也能启动追更进程（`_watch_start_locked` 例外放行 pending 请求）。
+  ④ **响应速度**：空闲时每 5 秒瞄一眼请求目录（不再睡满 60 秒）；正在扫别人时**在块边界（30 位）插队**——剩下的作者不丢，`next_check` 没被动过，下一轮照常排。
+  ⑤ **限流保护照旧**：额度/冷却不足 → `bump_scan_once(600)` 把请求往后推 10 分钟（不删），进度在 state 的 `bulk_cursor` 里；下次接着翻。**踩过一个坑**：`bump_scan_once` 里写 `delay_sec or 600`，传 0（立刻可跑）被 falsy 吃掉变成 10 分钟 —— 自测抓出来的。
+  ⑥ **验证**：真机对不在名单的「灰色」点全扫 → `mode:"once"` → 日志「⚡ 灰色 一次性全扫开始…」→「✔ 完成：翻了 1 轮，补下 3 条」；索引 3 → 6 条、磁盘 6 个文件、`watch.json` 没他、`watch_state` 无残留。自测：`selftest_watch [23]`（13 项：幂等排队 / 无 SEC_UID 拒绝 / bump 延后 / 真跑 3 条全下 / 请求文件删除 / state 不留痕 / 名单不变），`selftest_ui [12]` 补「没追更但有 SEC_UID 仍显示按钮、没 SEC_UID 不显示」。
 
 - **2026-11-18 作者详情页追更横栏：间隔档位重排（自动 + 8 档）+「⚡ 立即全扫」**
   ① **短端砍到一档**：原来 15 分钟 / 30 分钟 / 1 小时三档挤在一起，而追更按档位本来就不会查得比 30 分钟更勤，固定 15 分钟纯粹给自己加请求量 —— 只留 **30 分钟**。

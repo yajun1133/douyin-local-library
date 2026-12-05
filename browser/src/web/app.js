@@ -1851,13 +1851,18 @@ function watchBarHtml(a) {
         + ' aria-pressed="' + (on ? 'true' : 'false') + '">'
         + '<span class="ws-dot"></span>' + label + '</button>'
         + '<span class="wb-freq"><i>间隔</i>' + chips + '</span>'
-        // ⚡ 立即全扫：排到队首 + 把主页整体翻一遍（2026-11-18 用户要求，
-        // 名字定成「立即全扫」——「探测」只扫第一页，这个是要一次看全）
-        + (inList
+        // ⚡ 立即全扫：把主页整体翻一遍（2026-11-18 加，2026-11-19 放开）
+        // **不要求追更**：用户的原话「就算他不在追更，也可以立即全扫，我只是扫一下他作品」。
+        // 在名单里 = 排到队首 + 全量（之后照常追）；不在名单 = 只扫这一次，扫完不追。
+        // 唯一的前提是有 SEC_UID（没有就没法打接口）。
+        + (String(a.sec_uid || '').trim()
             ? '<button class="wb-scannow" type="button" id="wbScanNow"'
                 + ' onclick="scanWatchNow(\'' + a.uid + '\')"'
-                + ' title="排到追更队首，并把 TA 的主页整体翻一遍（已下过的不会重复下）。'
-                + '和「探测」的区别：那个只看第一页有没有动静">⚡ 立即全扫</button>'
+                + ' title="' + (inList
+                    ? '排到追更队首，并把 TA 的主页整体翻一遍（已下过的不会重复下）。'
+                    : '把 TA 的主页整体翻一遍，本地没有的作品补下来。\n'
+                      + '只扫这一次：不会把 TA 加入追更，扫完也不会继续盯。')
+                + '">⚡ 立即全扫</button>'
             : '')
         + (meta ? '<span class="wb-meta">' + escapeHtml(meta) + '</span>' : '')
         + (inList ? '' : '<span class="wb-hint">追更后：发现新作品自动存进这个作者的文件夹，不需要 DouK，也不用你点</span>')
@@ -1938,11 +1943,15 @@ async function scanWatchNow(uid) {
             return;
         }
         showToast(d.hint || '已排到队首，正在全量扫');
-        // 排期由服务端现算：「下次检查」那格先改成「马上」，1 分钟内会被真扫到
         const a = detailState.author;
         if (a && String(a.uid) === String(uid)) {
-            a.watch_next = 0;
-            paintWatchBar();
+            // 追更中：把「下次检查」先写成「马上」，1 分钟内会被真扫到。
+            // 一次性全扫没有 next_check（不在名单里），不能改这个字段
+            if (d.mode !== 'once') a.watch_next = 0;
+            paintWatchBar();      // 重画这条：按钮从「已排队…」回到可点
+        } else if (btn) {
+            btn.disabled = false;
+            btn.textContent = '⚡ 立即全扫';
         }
     } catch (e) {
         showToast('立即全扫失败：' + (e && e.message ? e.message : e));

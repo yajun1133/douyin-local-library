@@ -255,6 +255,84 @@ def cmd_scan(args):
     return 0
 
 
+def _run_once_scans(dy, state, watch):
+    """执行「一次性全扫」请求（作者**不在追更名单**也能扫一遍）。
+
+    用户的诉求：「我只是扫一下他作品，不是非要追更他」。所以这条路：
+      · 不进 watch.json、不动名单、不写基线；
+      · 只翻这一次，扫完把临时 state 删掉，之后不会再查他；
+      · 请求是独立小文件（见 watch_core.request_scan_once），谁创建谁删。
+
+    为什么必须由这个常驻进程做：只有它跑在 3.12、手里有号池和 curl_cffi，
+    面板那边（3.13）连 aweme/post 都签不了名。
+    """
+    try:
+        reqs = W.list_scan_once()
+    except Exception as e:
+        W.log("× 读一次性全扫请求失败：%s" % str(e)[:80])
+        return
+    for req in reqs[:3]:          # 手动请求一般就一两个，逐个来，别并发下载
+        uid = str(req.get("uid") or "")
+        sec = str(req.get("sec_uid") or "")
+        nick = str(req.get("nickname") or uid)
+        path = req.get("path") or ""
+        if not uid or not sec or not path:
+            continue
+        W.log("⚡ %s 一次性全扫开始（不在追更名单：只扫这一次，扫完不追）" % nick)
+        folder = ""
+        try:
+            folder = W.ensure_author_dir(uid, nick)
+        except Exception as e:
+            W.log("· 建作者目录出错 %s：%s" % (nick, str(e)[:60]))
+        if not folder:
+            W.log("× %s 建不了作者文件夹，这次扫不了（库根不可写？）" % nick)
+            W.drop_scan_once(path)
+            continue
+        lib_idx, lib_folders = W.load_library_index()
+        if not lib_folders.get(uid):
+            # 刚建出来的目录还不在 data.json 里 → 补进映射，
+            # 否则 scan_round 认为「没地方落盘」直接跳过全量翻页
+            lib_folders = dict(lib_folders)
+            lib_folders[uid] = os.path.basename(folder)
+        stamp = "once:%s" % (req.get("token") or uid)
+        item = {"uid": uid, "sec_uid": sec, "nickname": nick, "enabled": True,
+                "full_scan": True, "added_at": stamp}
+        existed = uid in (state.get("authors") or {})
+        dl = 0
+        rounds = int(req.get("rounds") or 0)
+        paused = ""
+        try:
+            while True:
+                res = W.scan_round(dy, {"authors": [item], "settings": watch["settings"]},
+                                   state, lib_idx, lib_folders, only_uid=uid) or {}
+                W.save_state(state)
+                dl += int(res.get("downloaded") or 0)
+                rounds += 1
+                st = (state.get("authors") or {}).get(uid) or {}
+                if res.get("paused"):
+                    paused = str(res.get("paused") or "暂停")
+                    break
+                if not st.get("bulk"):
+                    break
+                time.sleep(2.0)       # 轮与轮之间留一口气，别把请求打成一条直线
+        except Exception as e:
+            paused = "%s: %s" % (type(e).__name__, e)
+        if paused:
+            # 额度/冷却/网络：请求留着，过 10 分钟自己接着扫（进度在 state 的游标里）
+            W.log("⏸ %s 一次性全扫停在「%s」（已翻 %d 轮、补下 %d 条），10 分钟后接着扫"
+                  % (nick, paused[:60], rounds, dl))
+            W.bump_scan_once(req, 600, rounds=rounds)
+            continue
+        W.log("✔ %s 一次性全扫完成：翻了 %d 轮，补下 %d 条（不在追更名单，之后不会再查他）"
+              % (nick, rounds, dl))
+        W.drop_scan_once(path)
+        if not existed:
+            # 临时 state 用完就删，别把 watch_state.json 撑大、也别给以后留一个
+            # 莫名其妙的基线（用户以后真把 TA 加进追更时，要按全量重新扫）
+            (state.get("authors") or {}).pop(uid, None)
+            W.save_state(state)
+
+
 def cmd_loop(args):
     """常驻：每隔一分钟看一次「谁到点了」，到点的扫一轮。
 
@@ -287,9 +365,20 @@ def cmd_loop(args):
             # 心跳：网页靠它判断「现在到底跑没跑」（超过 3 分钟没更新就当停了）
             state["heartbeat"] = time.time()
             W.save_state(state)
+            # 先清「一次性全扫」的请求：用户刚点完按钮，期望它马上动，
+            # 排在到点作者前面（这类请求通常就一两个，不会饿死正常追更）
+            _run_once_scans(dy, state, watch)
             due = W.which_authors_due(watch, state)
             if not due:
-                time.sleep(60)
+                # 平时睡 60 秒就行。但用户刚点过「一次性全扫」的话，别让他干等
+                # 一分钟才动 —— 每 5 秒瞄一眼请求目录，有就立刻醒（2026-11-19）
+                for _ in range(12):
+                    time.sleep(5)
+                    try:
+                        if W.list_scan_once():
+                            break
+                    except Exception:
+                        break
                 continue
             # 冷却中 / 额度用完：不发请求，老老实实等（等多久看闸门怎么说）
             ok, why = W.guard(state, watch["settings"])
@@ -312,6 +401,16 @@ def cmd_loop(args):
             queue = list(due)
             res = {}
             while queue and left > 0:
+                # 有人点了「一次性全扫」：先插队，别让他在这一整轮（几十位）后面干等。
+                # 剩下的作者不会丢 —— 他们的 next_check 没被动过，下一轮 which_authors_due
+                # 还会按「最久没查的先上」排到（2026-11-19）
+                try:
+                    _once_pending = bool(W.list_scan_once())
+                except Exception:
+                    _once_pending = False
+                if _once_pending:
+                    W.log("⚡ 有「一次性全扫」在排队，先插队处理（这一轮剩下的作者下一轮照常）")
+                    break
                 block, queue = queue[:chunk_size], queue[chunk_size:]
                 try:
                     fresh = W.which_authors_due(W.load_watch(), state)

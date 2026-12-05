@@ -441,8 +441,14 @@ chk('追更中 → 有「⚡ 立即全扫」按钮', wbOn.indexOf('立即全扫'
 chk('自动档默认亮着', /class="wf-chip active"[^>]*data-iv="0"/.test(wbOn), '');
 const wbOff = T.watchBarHtml({ uid: 'uw2', sec_uid: 'MS4wLjAByyyy', nickname: '没追的',
     watching: false, watch_enabled: false, watch_interval: 0, watch_next: 0 });
-chk('没追更 → 不显示「立即全扫」（先在追更里加上再扫）', wbOff.indexOf('立即全扫') < 0, '');
+// 2026-11-19 用户口径改了：「就算他不在追更，也可以立即全扫，我只是扫一下他作品」
+chk('没追更但**有 SEC_UID** → 仍然显示「⚡ 立即全扫」', wbOff.indexOf('立即全扫') >= 0, '');
+chk('没追更时按钮提示写明「只扫这一次、不会加入追更」',
+    wbOff.indexOf('不会把 TA 加入追更') >= 0, '');
 chk('没追更 → 间隔 chip 是灰的（disabled）', wbOff.indexOf('wf-chip disabled') >= 0, '');
+const wbNoSec = T.watchBarHtml({ uid: 'uw3', sec_uid: '', nickname: '没SEC',
+    watching: false, watch_enabled: false, watch_interval: 0, watch_next: 0 });
+chk('没 SEC_UID → 不显示「立即全扫」（点了也查不了）', wbNoSec.indexOf('立即全扫') < 0, '');
 
 console.log('\n========================');
 if (FAIL.length) {

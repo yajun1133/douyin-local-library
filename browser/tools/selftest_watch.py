@@ -1041,6 +1041,65 @@ finally:
     W.download_aweme = _orig_dl28
 
 
+print("\n[23] 一次性全扫：不在追更名单也能扫，扫完不留痕（2026-11-19）")
+# 用户口径：「就算他不在追更，也可以立即全扫，我只是扫一下他作品，不是非要追更他」。
+# 这条路走独立小文件（data/scan_once/*.json），不写 watch.json、不写基线。
+W.ONCE_DIR = os.path.join(TMP, "scan_once")
+W.WATCH_FILE = os.path.join(TMP, "watch.json")
+with open(W.WATCH_FILE, "w", encoding="utf-8") as f:
+    json.dump({"authors": [{"uid": "z", "sec_uid": "SECz", "nickname": "Nz",
+                           "enabled": True, "added_at": "T"}],
+               "settings": dict(CFG)}, f, ensure_ascii=False)
+chk("名单里的作者 is_watched=True", W.is_watched("z") is True)
+chk("不在名单 is_watched=False", W.is_watched("nobody") is False)
+
+ok, msg = W.request_scan_once("nobody", "SECn", "Nn")
+chk("排一个一次性全扫 → 成功", ok is True, msg)
+_pend = W.list_scan_once()
+chk("队列里能读到这条（带 sec_uid / 昵称 / rounds=0）",
+    len(_pend) == 1 and _pend[0]["uid"] == "nobody"
+    and _pend[0]["sec_uid"] == "SECn" and int(_pend[0].get("rounds") or 0) == 0, _pend)
+ok2, msg2 = W.request_scan_once("nobody", "SECn", "Nn")
+chk("连点两次不会排两条（幂等）", ok2 is True and msg2 == "already" and len(W.list_scan_once()) == 1, msg2)
+ok3, msg3 = W.request_scan_once("nosec", "", "无名")
+chk("没有 SEC_UID 直接拒绝", ok3 is False, msg3)
+
+# 额度不够时往后推：not_before 之前取不到，之后又能取到
+W.bump_scan_once(W.list_scan_once()[0], 600, rounds=2)
+chk("bump 之后暂时取不到（别每 60 秒重试打日志）", len(W.list_scan_once()) == 0)
+_later = W.list_scan_once(now=time.time() + 601)
+chk("10 分钟后又回到队列，轮次记着", len(_later) == 1
+    and int(_later[0].get("rounds") or 0) == 2, _later)
+# 立刻可执行：真跑之前把 not_before 清掉（上面为了测「往后推」才设的）
+W.bump_scan_once(_later[0], 0, rounds=0)
+
+# 真跑一遍：假抖音给 3 条作品，假下载器只记账不落盘
+import watch as WATCH  # noqa: E402  常驻进程里的执行器
+_orig_dl = W.download_aweme
+_orig_lib = W.load_library_index
+_orig_ids = W.douk_id_set
+_dl_calls = []
+W.download_aweme = lambda dy, a, d, n, desc_len=None, out=None: (
+    _dl_calls.append(a.get("aweme_id")) or (1, 1024, ""))
+W.load_library_index = lambda: ({}, {})
+W.douk_id_set = lambda: set()
+try:
+    _base = int(time.time()) - 3600
+    _dy = FakeDy({"SECn": [mk_aweme("n3", _base, "c"), mk_aweme("n2", _base - 60, "b"),
+                           mk_aweme("n1", _base - 120, "a")]})
+    _st = fresh_state()
+    WATCH._run_once_scans(_dy, _st, {"settings": dict(CFG)})
+finally:
+    W.download_aweme = _orig_dl
+    W.load_library_index = _orig_lib
+    W.douk_id_set = _orig_ids
+chk("真跑：3 条都进了下载", len(_dl_calls) == 3, _dl_calls)
+chk("跑完请求文件被删掉（不会重复扫）", len(W.list_scan_once(now=time.time() + 9999)) == 0)
+chk("临时 state 被清掉（不给以后留一个莫名其妙的基线）", "nobody" not in (_st.get("authors") or {}))
+_wd = json.load(open(W.WATCH_FILE, encoding="utf-8"))
+chk("名单没被动过（还是只有 z）", [a["uid"] for a in _wd["authors"]] == ["z"],
+    [a["uid"] for a in _wd["authors"]])
+
 print("\n========================")
 
 if FAIL:

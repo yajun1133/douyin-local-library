@@ -796,6 +796,112 @@ def request_scan_now(uid):
     return False
 
 
+# ---------------------------------------------------------------------------
+# 一次性全扫（2026-11-19）：作者**不在追更名单**也能扫一遍
+# ---------------------------------------------------------------------------
+# 用户的诉求：「我只是扫一下他作品，不是非要追更他」。
+# 为什么不复用 request_scan_now：那条路要往 watch.json 的 authors 里写标记，
+# 而这位作者根本不在名单里 —— 为了扫一次就往名单里塞一个人，扫完还得删，
+# 既会改变用户的名单，也会让 which_authors_due 多排一轮。
+#
+# 做法：每次请求写**一个独立的小文件** `data/scan_once/<毫秒>_<uid>.json`，
+# 常驻扫描进程（watch.py，3.12）每轮开头扫这个目录、执行、删掉。
+# 为什么不用一个队列 JSON：server 追加、watch.py 消费后要删条目，
+# 两边同时读写同一个文件必然互相覆盖（账号池「停用只停一秒」就是这个机理，
+# 2026-11-18）。一请求一文件，谁创建谁删，天然没有共享写。
+ONCE_DIR = os.path.join(paths.DATA_DIR, "scan_once")
+
+
+def is_watched(uid):
+    """这位作者在不在追更名单里（「立即全扫」据此决定走哪条路）。"""
+    uid = str(uid or "").strip()
+    if not uid:
+        return False
+    for a in load_watch().get("authors") or []:
+        if str(a.get("uid")) == uid:
+            return True
+    return False
+
+
+def _once_files():
+    try:
+        return sorted(os.listdir(ONCE_DIR))
+    except OSError:
+        return []
+
+
+def request_scan_once(uid, sec_uid, nickname="", by_user=True):
+    """排一个「一次性全扫」请求，返回 (ok, token/原因)。
+
+    同一个 uid 已经有排队/在跑的就直接返回成功（幂等）—— 用户连点两下按钮，
+    不该变成两位作者各扫一遍。
+    """
+    uid = str(uid or "").strip()
+    sec = str(sec_uid or "").strip()
+    if not uid or not sec:
+        return False, "缺 uid 或 SEC_UID，没法扫"
+    for req in list_scan_once():
+        if req.get("uid") == uid:
+            return True, "already"
+    token = "%d_%s" % (int(time.time() * 1000), uid)
+    rec = {
+        "uid": uid,
+        "sec_uid": sec,
+        "nickname": str(nickname or uid),
+        "token": token,
+        "at": now_str(),
+        "by_user": bool(by_user),      # 用户点的（面板上会给提示）还是程序排的
+        "not_before": 0,               # 额度/冷却不足时由扫描进程往后推
+        "rounds": 0,                   # 已经翻了几轮（排查「怎么还没完」用）
+    }
+    try:
+        _write_json(os.path.join(ONCE_DIR, token + ".json"), rec)
+    except Exception as e:
+        return False, "%s: %s" % (type(e).__name__, e)
+    log("⚡ 排入一次性全扫：%s（%s）" % (rec["nickname"], uid))
+    return True, token
+
+
+def list_scan_once(now=None):
+    """取还没到点的请求（按创建时间先后）。损坏/写了一半的文件直接忽略，不删。"""
+    now = time.time() if now is None else now
+    out = []
+    for name in _once_files():
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(ONCE_DIR, name)
+        d = _read_json(path, None)
+        if not isinstance(d, dict) or not d.get("uid") or not d.get("sec_uid"):
+            continue
+        if float(d.get("not_before") or 0) > now:
+            continue
+        d["path"] = path
+        out.append(d)
+    return out
+
+
+def drop_scan_once(path):
+    """删掉一个已处理完的请求。"""
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def bump_scan_once(req, delay_sec=600, rounds=None):
+    """没扫成（额度用完 / 冷却中）：把请求往后推一会儿，别每 60 秒重试一次打日志。"""
+    d = dict(req)
+    d.pop("path", None)
+    # 注意别写 `delay_sec or 600`：传 0 是「立刻可跑」，会被 falsy 吃掉变成 10 分钟
+    d["not_before"] = time.time() + float(600 if delay_sec is None else delay_sec)
+    if rounds is not None:
+        d["rounds"] = int(rounds)
+    try:
+        _write_json(req["path"], d)
+    except Exception:
+        pass
+
+
 def request_probe(uid):
     """界面上「探测」按钮：让这位作者**下一轮就查一次**。
 

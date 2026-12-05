@@ -4063,7 +4063,14 @@ def _watch_start_locked():
                 "error": "找不到 Python 3.12：%s（下载器的签名组件只能在 3.12 里跑）"
                          % paths.PYTHON312}
     if not (WC.load_watch().get("authors") or []):
-        return {"ok": False, "error": "名单是空的，先加几位作者"}
+        # 例外：有「一次性全扫」请求在排队时必须能起来 —— 那个功能本来就不要求
+        # 作者在名单里（2026-11-19 用户口径）
+        try:
+            pending = bool(WC.list_scan_once())
+        except Exception:
+            pending = False
+        if not pending:
+            return {"ok": False, "error": "名单是空的，先加几位作者"}
     script = os.path.join(paths.SRC_DIR, "watch.py")
     if not os.path.isfile(script):
         return {"ok": False, "error": "找不到 %s" % script}
@@ -4309,14 +4316,53 @@ def _watch_toggle(uid, enabled=None):
 
 @_watch_locked
 def _watch_scan_now(uid):
-    """「⚡ 立即全扫」：排到队首 + 这次把 TA 的主页整体翻一遍（不只是第一页）。"""
+    """「⚡ 立即全扫」：把这位作者的主页整体翻一遍（不只是第一页）。
+
+    两条路（2026-11-19 用户口径：「就算他不在追更，也可以立即全扫，我只是扫一下他作品」）：
+      · 在追更名单里 → 排到队首 + 这一次切全量（`request_scan_now`，写 watch.json）；
+      · 不在名单里   → 排一个**一次性**请求（`request_scan_once`，独立小文件），
+        扫完就删，不进名单、不写基线、以后不会再查他。
+    """
+    uid = str(uid or "").strip()
+    acc = (CACHE.get("accounts") or {}).get(uid) or {}
+    sec = str(acc.get("sec_uid") or "").strip()
+    nick = str(acc.get("nickname") or uid)
+
+    if WC.is_watched(uid):
+        try:
+            ok = WC.request_scan_now(uid)
+        except Exception as e:
+            return {"ok": False, "error": "排不进队列：%s: %s" % (type(e).__name__, e)}
+        if not ok:
+            return {"ok": False, "error": "这位作者没有 SEC_UID，排了也查不了 —— 先补上 SEC_UID"}
+        return {"ok": True, "mode": "watch",
+                "hint": "已排到队首：最多 1 分钟后先扫他，并把主页整体翻一遍（已下过的不会重复下）"}
+
+    if not sec:
+        return {"ok": False,
+                "error": "这位作者没有 SEC_UID，扫不了 —— 先在 SEC_UID 那一栏填上"}
+
     try:
-        ok = WC.request_scan_now(uid)
+        ok, msg = WC.request_scan_once(uid, sec, nick)
     except Exception as e:
         return {"ok": False, "error": "排不进队列：%s: %s" % (type(e).__name__, e)}
     if not ok:
-        return {"ok": False, "error": "名单里没有这位作者（或他没 SEC_UID）—— 先打开「追更」再加入"}
-    return {"ok": True, "hint": "已排到队首：最多 1 分钟后先扫他，并把主页整体翻一遍（已下过的不会重复下）"}
+        return {"ok": False, "error": msg}
+
+    # 常驻进程没在跑就拉起来 —— 只有 3.12 那个进程能签名 + 下载；名单为空也允许
+    # （一次性全扫本来就跟名单无关），见 _watch_start_locked 的注释
+    hint = ("已排队：他不在追更名单，所以只扫这一次、扫完不会继续盯他"
+            "（已下过的不会重复下）")
+    try:
+        if not _watch_is_running():
+            r = _watch_start()
+            if r and r.get("ok"):
+                hint += "；追更进程刚启动，几秒后开始"
+            elif r and r.get("error"):
+                hint += "；但追更进程没能启动：%s" % r["error"]
+    except Exception as e:
+        hint += "；但追更进程没能启动：%s" % str(e)[:60]
+    return {"ok": True, "mode": "once", "hint": hint}
 
 
 def _watch_probe(uid):

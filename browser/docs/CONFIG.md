@@ -206,8 +206,8 @@ browser/
 | `latest_helper.py` | 3.12 常驻子进程：查「最新一条作品发布时间」；`items:true` 时改为返回**第一页每条作品的 ID 与时间 + 公开作品数**（新作品检测用） | ✅ 需 3.12 |
 | `fetch_favorites.py` | 抓收藏 / 喜欢列表 | ✅ 需 3.12 |
 | `query_uid_by_secuid.py` | sec_uid → uid / 昵称 / 抖音号 | ✅ 需 3.12 |
-| `watch_core.py` | 📡 追更核心：轮询 `aweme/post` → 判重 → 直连 CDN 下载 → 落 `data/watch_state.json`；另含号池（`pool_*`）、节奏分档、额度/熔断 | 被 server / watch.py import |
-| `watch.py` | 追更的 CLI 与常驻进程（`--list / --status / --add / --add-top / --remove / --scan / --dry / --loop`） | ✅ `python src/watch.py --status`（需 3.13） |
+| `watch_core.py` | 📡 追更核心：轮询 `aweme/post` → 判重 → 直连 CDN 下载 → 落 `data/watch_state.json`；另含号池（`pool_*`）、节奏分档、额度/熔断、一次性全扫的请求队列（`request_scan_once` / `list_scan_once`） | 被 server / watch.py import |
+| `watch.py` | 追更的 CLI 与常驻进程（`--list / --status / --add / --add-top / --remove / --scan / --dry / --loop`）；常驻时还负责执行 `data/scan_once/` 里的**一次性全扫**请求（不在追更名单的作者） | ✅ `python src/watch.py --status`（需 3.13） |
 | `newcheck.py` | 「有没有新作品」的**判定**：按作品 ID 比对 + 四类结论（有更新 / 没更新 / 没作品 / 没查到）+ `疑似解封` / `已转公开`。纯函数、不联网，`tools/selftest_newcheck.py` 直接 import 测 | 作为模块被 server 用 |
 
 ### `browser/tools/`（独立小脚本，不起服务也能跑）

@@ -571,7 +571,7 @@ function authorRowHtml(a) {
     <div class="author-row" data-uid="${escapeHtml(a.uid)}">
         <div class="ar-head" onclick="openAuthor('${onClickArg(a.uid)}')" title="点击进入作者详情页">
             <span class="ar-dot"></span>
-            <span class="ar-name">${a.starred ? '⭐' : ''}${(a.watch && uiOn('authors', 'watch')) ? '<span class="watch-chip' + (a.watch_enabled === false ? ' off' : '') + '" title="' + (a.watch_enabled === false ? '在追更名单里，但已停用（不自动查新作品）' : '在追更名单里') + '">' + (a.watch_enabled === false ? '追更·停' : '追更') + '</span>' : ''}${nameHtml(a)}</span>
+            <span class="ar-name">${a.starred ? '⭐' : ''}${(a.watch && uiOn('authors', 'watch')) ? '<span class="watch-chip' + (a.watch_fixed ? ' fix' : '') + (a.watch_enabled === false ? ' off' : '') + '" title="' + (a.watch_fixed ? '定档：按你指定的固定间隔查（不按活跃度分档）' : (a.watch_enabled === false ? '在追更名单里，但已停用（不自动查新作品）' : '在追更名单里')) + '">' + (a.watch_fixed ? '定档' : (a.watch_enabled === false ? '追更·停' : '追更')) + '</span>' : ''}${nameHtml(a)}</span>
             <span class="ar-chips">${chips}</span>
             <span class="ar-side">${dlHtml}<span class="ar-cnt">${a.work_count} 个作品</span></span>
         </div>
@@ -918,10 +918,14 @@ function authorCardHtml(a) {
     // 2026-11-13：在名单里但**已停用**的要单独标出来 —— 停用只是不查新作品，
     // 人还在追更名单里（「追更中」这个筛选照样能筛到他），不标会让人以为还在天天查。
     const watchOff = a.watch && a.watch_enabled === false;
+    // 定档单独一枚角标（靛蓝），不混进「追更」（2026-11-19）
+    const watchFix = a.watch && a.watch_fixed;
     const watchBadge = (a.watch && uiOn('authors', 'watch'))
-        ? `<span class="watch-badge${watchOff ? ' off' : ''}" title="${watchOff
-            ? '在追更名单里，但已停用：不会自动查新作品（在追更面板里可以手动探测，或直接启用）'
-            : '在追更名单里：这位作者发新作品会自动下载'}">${watchOff ? '追更·已停用' : '追更'}</span>`
+        ? `<span class="watch-badge${watchFix ? ' fix' : ''}${watchOff ? ' off' : ''}" title="${watchFix
+            ? '定档：按你指定的固定间隔查，不按活跃度分档'
+            : (watchOff
+                ? '在追更名单里，但已停用：不会自动查新作品（在追更面板里可以手动探测，或直接启用）'
+                : '在追更名单里：这位作者发新作品会自动下载')}">${watchFix ? '定档' : (watchOff ? '追更·已停用' : '追更')}</span>`
         : '';
     return `
     <div class="author-card${a.watch ? ' is-watch' : ''}" data-uid="${escapeHtml(a.uid)}" onclick="openAuthor('${onClickArg(a.uid)}')">
@@ -1829,10 +1833,15 @@ function watchBarHtml(a) {
     // 没 SEC_UID 的作者：追更了也下载不了。按钮照旧可点（点了会明确说原因），
     // 但提示语先讲清楚，别让人以为是坏了。
     const noSec = !inList && !String(a.sec_uid || '').trim();
-    const label = on ? '追更中' : (inList ? '已停用' : '未追更');
+    // 定档（自己指定了固定间隔）不属于追更的档位体系（沸/热/温/凉/寒/冻是按活跃度算的），
+    // 标签单独给一个「定档」，别再混进「追更中」（2026-11-19 用户要求）
+    const fixed = inList && iv > 0;
+    const label = on ? (fixed ? '定档' : '追更中') : (inList ? '已停用' : '未追更');
     const tip = noSec
         ? '这位作者还没有 SEC_UID：先在 SEC_UID 那一栏填上，才能加入追更'
-        : (on ? '正在追更：发新作品会自动下载。点一下取消'
+        : (on ? (fixed
+                ? '定档：按你指定的固定间隔检查，发现新作品自动下载。点一下退出'
+                : '正在追更：发新作品会自动下载。点一下取消')
             : (inList ? '追更已停用（在追更面板里关掉的，或连续扫不到被自动停用）。点一下恢复'
                 : '加入追更：定时检查这位作者，发现新作品自动下载'));
     const chips = WATCH_FREQS.map(function (f) {
@@ -1845,7 +1854,10 @@ function watchBarHtml(a) {
     const dl = Number(a.watch_downloads || 0);
     const meta = [watchNextText(a), dl ? '已自动下载 ' + dl + ' 个' : ''].filter(Boolean).join(' · ');
     return '<div class="watch-bar' + (on ? ' on' : '') + (inList && !on ? ' paused' : '') + '" id="watchBar">'
-        + '<span class="wb-title">📡 自动追更</span>'
+        // 那句「追更后：发现新作品自动存进…」原来常驻在横栏里，占地方（2026-11-19 用户要求），
+        // 改成鼠标放到标题上才显示
+        + '<span class="wb-title" title="追更后：发现新作品自动存进这个作者的文件夹，'
+        + '不需要 DouK，也不用你点">📡 自动追更</span>'
         + '<button class="watch-switch' + (on ? ' on' : '') + '" id="watchSwitch" type="button"'
         + ' onclick="toggleWatch(\'' + a.uid + '\')" title="' + tip + '"'
         + ' aria-pressed="' + (on ? 'true' : 'false') + '">'
@@ -1865,7 +1877,7 @@ function watchBarHtml(a) {
                 + '">⚡ 立即全扫</button>'
             : '')
         + (meta ? '<span class="wb-meta">' + escapeHtml(meta) + '</span>' : '')
-        + (inList ? '' : '<span class="wb-hint">追更后：发现新作品自动存进这个作者的文件夹，不需要 DouK，也不用你点</span>')
+
         + '</div>';
 }
 
@@ -7819,7 +7831,9 @@ function renderQueue() {
         // 追更标记：uid 优先、退回 sec_uid（推送过来的条目有可能缺其中一个）
         const wq = showWatch ? queueWatchOf(it) : null;
         const wqTag = !wq ? '' : (wq.enabled
-            ? `<span class="queue-state wq" title="正在追更${wq.tier ? '（' + wvTierName(wq.tier) + '）' : ''}">追更中</span>`
+            ? (wq.tier === 'fixed'
+                ? `<span class="queue-state wq fix" title="定档：按你指定的固定间隔查（不属于档位体系）">定档</span>`
+                : `<span class="queue-state wq" title="正在追更${wq.tier ? '（' + wvTierName(wq.tier) + '）' : ''}">追更中</span>`)
             : `<span class="queue-state wq off" title="在追更名单里，但现在是停用状态">追更·已停</span>`);
         const extra = queueState.preview ? `
             <div class="queue-item-sub">
@@ -11671,7 +11685,9 @@ function wvRenderTable(rowsAll) {
                 when: '<td>' + when + '</td>',
                 tier: '<td><span title="' + escapeHtml(lastPostTip) + '">' + st + '</span></td>',
                 state: '<td>' + (stop ? stop
-                    : '<span class="wv-tag ok" title="在追更名单里，按档位正常查新作品"><i class="wv-dot"></i>追更中</span>') +
+                    : (r.tier === 'fixed'
+                        ? '<span class="wv-tag fix" title="定档：按你指定的固定间隔查，不按活跃度分档"><i class="wv-dot"></i>定档</span>'
+                        : '<span class="wv-tag ok" title="在追更名单里，按档位正常查新作品"><i class="wv-dot"></i>追更中</span>')) +
                     bulkTag + extra + '</td>',
                 ops: '<td class="wv-ops">' +
                     '<button class="btn btn-mini" data-act="probe" data-uid="' + escapeHtml(r.uid) + '"' +

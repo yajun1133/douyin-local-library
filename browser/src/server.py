@@ -4929,8 +4929,11 @@ class Handler(BaseHTTPRequestHandler):
             _wa = WC.load_watch().get("authors") or []
             _wset = {str(x.get("uid") or "") for x in _wa}
             _woff = {str(x.get("uid") or "") for x in _wa if not x.get("enabled", True)}
+            # 定档：自己指定了固定间隔的作者。定档**不属于追更的档位体系**
+            # （沸/热/温/凉/寒/冻是按活跃度算的），界面上要单独给「定档」标签
+            _wfix = {str(x.get("uid") or "") for x in _wa if float(x.get("interval") or 0) > 0}
         except Exception:
-            _wset, _woff = set(), set()
+            _wset, _woff, _wfix = set(), set(), set()
 
         # 作者属性筛选 —— 和「导出作者信息」那一栏同一套口径（等级/标签/状态/更新频率/
         # 最后下载时间，每行自己一个 ＋/－ 组合开关）。先算出命中的作者，再让 SQL 按 uid 过滤，
@@ -4992,6 +4995,7 @@ class Handler(BaseHTTPRequestHandler):
                      "watch": f["uid"] in _wset,
                      # 在名单里但被停用（扫不到自动停 / 手动停）：卡片角标要能区分
                      "watch_enabled": f["uid"] not in _woff,
+                     "watch_fixed": f["uid"] in _wfix,
                      # 作者身上的标注（播放区下方要显示）：等级 / 更新频率 / 状态 / 标签
                      "level": str(acc.get("level") or "").strip(),
                      "freq": str(acc.get("update_freq") or "").strip(),
@@ -5538,8 +5542,9 @@ class Handler(BaseHTTPRequestHandler):
             _wl = WC.load_watch().get("authors") or []
             _watch_uids = {str(x.get("uid") or "") for x in _wl}
             _watch_off = {str(x.get("uid") or "") for x in _wl if not x.get("enabled", True)}
+            _watch_fix = {str(x.get("uid") or "") for x in _wl if float(x.get("interval") or 0) > 0}
         except Exception:
-            _watch_uids, _watch_off = set(), set()
+            _watch_uids, _watch_off, _watch_fix = set(), set(), set()
 
         result = []
         for item in lst:
@@ -5614,6 +5619,7 @@ class Handler(BaseHTTPRequestHandler):
                            "starred": bool(a and a.get("starred")),
                            "watch": str(item.get("uid") or "") in _watch_uids,
                            "watch_enabled": str(item.get("uid") or "") not in _watch_off,
+                           "watch_fixed": str(item.get("uid") or "") in _watch_fix,
                            "status": (a or {}).get("status", ""),
                            "level": (a or {}).get("level", ""),
                            "update_freq": (a or {}).get("update_freq", ""),

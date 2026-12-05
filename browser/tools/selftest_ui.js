@@ -315,6 +315,13 @@ chk('在追更的那一行带「追更中」', qHtml.indexOf('追更中') >= 0, 
 chk('只标在追更的那一行', (qHtml.match(/queue-state wq/g) || []).length === 1,
     (qHtml.match(/queue-state wq/g) || []).length);
 chk('标记里带档位（沸档）', qHtml.indexOf('沸档') >= 0, '');
+chk('定档作者在待下载区写「定档」，不写「追更中」',
+    (function () {
+        T.queueState.watch = { 'uid:u-watch': { tier: 'fixed', enabled: true } };
+        T.renderQueue();
+        const h = qels.queueBody.innerHTML || '';
+        return h.indexOf('>定档</span>') >= 0 && h.indexOf('>追更中</span>') < 0;
+    })(), '');
 chk('追更已停用的显示「追更·已停」',
     (function () {
         T.queueState.watch = { 'uid:u-watch': { tier: 'hot', enabled: false } };
@@ -449,6 +456,17 @@ chk('没追更 → 间隔 chip 是灰的（disabled）', wbOff.indexOf('wf-chip 
 const wbNoSec = T.watchBarHtml({ uid: 'uw3', sec_uid: '', nickname: '没SEC',
     watching: false, watch_enabled: false, watch_interval: 0, watch_next: 0 });
 chk('没 SEC_UID → 不显示「立即全扫」（点了也查不了）', wbNoSec.indexOf('立即全扫') < 0, '');
+// 2026-11-19：那句说明不再常驻占地方，改成鼠标放到「📡 自动追更」上才显示
+chk('说明不再常驻（没有 .wb-hint 那一行）', wbOff.indexOf('class="wb-hint"') < 0, '');
+chk('说明挂到标题的 title 上（悬停可见）',
+    wbOff.indexOf('title="追更后：发现新作品自动存进') >= 0, '');
+// 定档 ≠ 追更：固定间隔的作者标签是「定档」，不是「追更中」
+const wbFix = T.watchBarHtml({ uid: 'uw4', sec_uid: 'MS4wLjABzzzz', nickname: '定档的',
+    watching: true, watch_enabled: true, watch_interval: 86400, watch_next: 0 });
+chk('定档作者：开关写「定档」而不是「追更中」',
+    wbFix.indexOf('定档</button>') >= 0 && wbFix.indexOf('追更中</button>') < 0,
+    wbFix.slice(wbFix.indexOf('watch-switch'), wbFix.indexOf('watch-switch') + 120));
+chk('定档作者的按钮仍在（照样能立刻全扫）', wbFix.indexOf('立即全扫') >= 0, '');
 
 console.log('\n========================');
 if (FAIL.length) {

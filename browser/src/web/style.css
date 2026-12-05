@@ -4305,7 +4305,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c194';
+    content: 'v20261115c195';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -5324,7 +5324,6 @@ button.btn-primary:disabled:hover, button.btn-primary[disabled]:hover {
 .wb-scannow:disabled { opacity: .55; cursor: default; }
 
 .wb-meta { color: #6b7280; white-space: nowrap; }
-.wb-hint { color: #9aa3b2; font-size: 11.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* —— 5. 数据条：一整行摊开在作者卡右下角（作品 · 抖音发布 · 最后下载 · ↻）——
    2026-10-31 改回：上一版把它收成一枚圆圈 i、悬停才弹卡片，那不是用户要的。
@@ -6192,6 +6191,7 @@ button.btn-primary:disabled:hover, button.btn-primary[disabled]:hover {
 /* 待下载区的「追更中」角标（2026-11-18）：和 ok 的蓝区分开，用绿系 ——
    蓝是「已建档」的进度色，绿才是「正在持续跟着」的状态色。 */
 .queue-state.wq { background: #e7f7ee; color: #15803d; font-weight: 600; }
+.queue-state.wq.fix { background: #eef2ff; color: #4338ca; }
 .queue-state.wq.off { background: #f1f5f9; color: #64748b; font-weight: 500; }
 .queue-time { margin-left: auto; color: #98a0ab; font-size: 11px; flex: none; }
 .queue-item-sub { color: #7a828f; font-size: 11px; margin-top: 3px; }
@@ -7122,6 +7122,9 @@ body.gallery-open { overflow: hidden; }
    否则一行里只有空着或橙色标签，看不出「他在正常跑」） */
 .wv-tag.ok { background: #e7f6ee; color: #0f7a4a; }
 .wv-tag.ok .wv-dot { opacity: 1; }
+/* 定档：按固定间隔查的作者。**不是追更的一种**，是并列的另一种节奏，所以不用绿色  */
+.wv-tag.fix { background: #eef2ff; color: #4338ca; }
+.wv-tag.fix .wv-dot { opacity: 1; }
 .wv-tag.stop .wv-dot { opacity: 1; }
 .wv-tag.boil .wv-dot { opacity: 1; }
 .wv-tag.hot .wv-dot { opacity: 1; }
@@ -7644,6 +7647,11 @@ details > summary:focus-visible {
     background: #c2410c;
     box-shadow: 0 2px 6px rgba(194, 65, 12, .35);
 }
+/* 定档角标：靛蓝，和「追更」区分（2026-11-19） */
+.watch-badge.fix {
+    background: #4338ca;
+    box-shadow: 0 2px 6px rgba(67, 56, 202, .35);
+}
 .watch-chip {
     display: inline-block;
     margin-right: 5px;
@@ -7657,6 +7665,9 @@ details > summary:focus-visible {
     vertical-align: 1px;
 }
 .watch-chip.off { background: #c2410c; }
+/* 定档（自己指定固定间隔）：不属于追更的档位体系，用靛蓝和「追更」的粉/橙分开
+   （2026-11-19 用户要求「不要给他加追更的那些标签」） */
+.watch-chip.fix { background: #4338ca; }
 
 /* =====================================================================
    追更页布局重排（2026-11-09）

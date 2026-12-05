@@ -42,6 +42,7 @@ curl -s --noproxy 127.0.0.1 http://127.0.0.1:8723/api/meta
 ```
 
 - 作者数 / 星标 / 标签云 都在这个接口；口径说明见 `PROJECT.md` 第一章
+- 2026-11-19 核对：前端 **c193** · 账号 **2484** · 星标 **141** · `py_compile` / `node --check` 通过 · 自测 `selftest_watch` 181 / `selftest_ui` 96 / `selftest_newcheck` 27 全过（数字会变，只作核对基准）
 - 2026-11-13 核对：前端仍 **c176**（本轮只有后端改动）· `py_compile`（3.12 / 3.13）通过 · 追更自检 `tools/selftest_watch.py` **181 项全过**（另：`selftest_ui.js` 96 项、`selftest_newcheck.py` 27 项）
 - 2026-11-12 核对：账号 **2311** · 星标 **133** · 前端 **c176** · `py_compile` / `node --check` 均通过
 - 2026-11-04 的改动集中在：新下载筛选（c124）、G 盘老作品并入（15,298 个文件）、封面指针修复（202 位）、身份字段补齐。细节见 `PROJECT.md` 附录 A 前几条

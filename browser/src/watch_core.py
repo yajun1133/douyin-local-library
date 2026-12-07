@@ -169,10 +169,33 @@ def now_str():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+_STDOUT_TTY = None
+
+
+def _stdout_printable():
+    """stdout 是不是「能安全写」的终端。
+
+    2026-11-22 事故：server.py 由后台任务拉起时 stdout 是一根管道，没人读；
+    log() 每行都 print(flush=True)，管道缓冲区（约 64KB）写满之后 print **永久阻塞**。
+    那次阻塞发生在 `_watch_scan_now` 里，而它正持着 server 的 `_WATCH_WLOCK` →
+    之后所有「加追更 / 改设置 / 移除 / 开关」全部排在锁上，界面表现为「点了没反应、
+    加不进去」（实测点一次挂 20 秒以上，一个也没成功）。
+
+    所以：只有真终端才 print；管道 / 文件一律跳过，日志照样进 watch.log。
+    """
+    global _STDOUT_TTY
+    if _STDOUT_TTY is None:
+        try:
+            _STDOUT_TTY = bool(sys.stdout and sys.stdout.isatty())
+        except Exception:
+            _STDOUT_TTY = False
+    return _STDOUT_TTY
+
+
 def log(msg, also_print=True):
     """写一行日志（同时追加到 watch.log，方便事后查昨晚到底跑了什么）。"""
     line = "[%s] %s" % (now_str(), msg)
-    if also_print:
+    if also_print and _stdout_printable():
         try:
             print(line, flush=True)
         except Exception:

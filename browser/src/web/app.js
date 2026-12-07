@@ -1907,9 +1907,15 @@ async function toggleWatch(uid) {
     const wasOn = !!(a.watching && a.watch_enabled !== false);
     btn.classList.add('busy');
     btn.disabled = true;
+    // 2026-11-22：服务端曾经因为一把被卡死的写锁而无限等待，按钮就一直转、永远不回来。
+    // 这里给请求本身设个上限（服务端锁等 30 秒，前端多留 5 秒把它那句话收回来），
+    // 超时就把按钮放开并说明白，别让人对着一个死按钮反复点。
+    const ac = new AbortController();
+    const killer = setTimeout(function () { ac.abort(); }, 35000);
     try {
         const r = await fetch('/api/watch', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
+            signal: ac.signal,
             body: JSON.stringify({
                 action: 'mark', uid: String(uid), enabled: !wasOn,
                 sec_uid: a.sec_uid || '', nickname: a.nickname || '',
@@ -1932,8 +1938,12 @@ async function toggleWatch(uid) {
                        : '已恢复追更')
             : '已取消追更');
     } catch (e) {
-        showToast('追更失败：' + (e && e.message ? e.message : e));
+        showToast((e && e.name === 'AbortError')
+            ? '追更失败：服务 35 秒没应答（后台可能正卡着），稍后再点；一直这样就重启服务'
+            : ('追更失败：' + (e && e.message ? e.message : e)));
         _watchBtnUnbusy();
+    } finally {
+        clearTimeout(killer);
     }
 }
 
@@ -11277,10 +11287,15 @@ async function wvPull(opts) {
 }
 
 async function wvPost(body, okMsg) {
+    // 同 toggleWatch：写操作一律带超时。服务端的锁被卡住时，请求会一直挂着不回来，
+    // 面板上就变成「点了没反应」，还看不出是哪里错了。
+    const ac = new AbortController();
+    const killer = setTimeout(function () { ac.abort(); }, 35000);
     try {
         const r = await fetch('/api/watch', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: ac.signal,
             body: JSON.stringify(body),
         });
         const j = await r.json();
@@ -11289,8 +11304,12 @@ async function wvPost(body, okMsg) {
         await wvPull({ silent: true });
         return j;
     } catch (e) {
-        showToast('请求失败：' + (e && e.message ? e.message : e));
+        showToast((e && e.name === 'AbortError')
+            ? '请求失败：服务 35 秒没应答（后台可能正卡着），稍后再试；一直这样就重启服务'
+            : ('请求失败：' + (e && e.message ? e.message : e)));
         return null;
+    } finally {
+        clearTimeout(killer);
     }
 }
 

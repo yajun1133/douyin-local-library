@@ -4124,11 +4124,22 @@ def _watch_locked(fn):
     另一个标签页开着追更面板改设置，两边撞在一起就会后写覆盖先写
     （典型症状：刚点亮的追更，几秒后那个人自己从名单里消失了）。
     锁只要进程内有效——写这个文件的只有本服务。
+
+    2026-11-22：拿锁改成「最多等 30 秒」。之前是无限等，一旦某个持锁的请求卡住
+    （当时是 log() 的 print 堵在管道上），后面每个「加追更 / 改设置 / 移除」都无声地
+    排在这一把锁上，界面上就是「点了没反应，什么人也加不进去」，而且永远等不到错误。
+    现在超时会明确回一句，用户至少知道「不是名单满了，是上一次操作还卡着」。
     """
     @functools.wraps(fn)
     def _wrapped(*args, **kwargs):
-        with _WATCH_WLOCK:
+        if not _WATCH_WLOCK.acquire(timeout=30):
+            return {"ok": False,
+                    "error": "上一次追更操作还没结束（等了 30 秒），过一会儿再点一次；"
+                             "一直这样就重启一下服务（追更进程不受影响）"}
+        try:
             return fn(*args, **kwargs)
+        finally:
+            _WATCH_WLOCK.release()
     return _wrapped
 
 
@@ -4182,7 +4193,6 @@ def _watch_add(tokens):
     return {"ok": True, "added": added, "skipped": skipped, "errors": errors}
 
 
-@_watch_locked
 def _watch_add_batch(data):
     """导出页「🤖 自动追更」：把选中的作者一次性加进追更名单。
 
@@ -4191,8 +4201,10 @@ def _watch_add_batch(data):
       sec_uids —— 只有 SEC_UID 的（待下载区推来的还没建档的作者）
       interval —— 更新频率（秒）。0 / 空 = 跟着活跃度自动分级（热 15 分钟、冷 3 小时）
       start    —— 加完是否立刻开始跑（默认 True）
+
+    2026-11-22：和 `_watch_scan_now` 一样，锁只包「写名单」，起进程（最多等 8 秒心跳）
+    放到锁外 —— 否则一次批量加入会把别的追更写操作全堵在这把锁上。
     """
-    watch = WC.load_watch()
     accounts = CACHE.get("accounts") or {}
     by_sec = {}
     for u, a in accounts.items():
@@ -4239,34 +4251,42 @@ def _watch_add_batch(data):
             seen.add(u)
             targets.append(u)
 
-    have = {str(a.get("uid")): a for a in (watch.get("authors") or [])}
-    added = updated = 0
-    for u in targets:
-        a = accounts.get(u) or {}
-        item = have.get(u)
-        if item is not None:
-            item["enabled"] = True
-            if interval:
-                item["interval"] = interval
+    if not _WATCH_WLOCK.acquire(timeout=30):
+        return {"ok": False,
+                "error": "上一次追更操作还没结束（等了 30 秒），过一会儿再点一次"}
+    try:
+        watch = WC.load_watch()
+        have = {str(a.get("uid")): a for a in (watch.get("authors") or [])}
+        added = updated = 0
+        for u in targets:
+            a = accounts.get(u) or {}
+            item = have.get(u)
+            if item is not None:
+                item["enabled"] = True
+                if interval:
+                    item["interval"] = interval
+                else:
+                    item.pop("interval", None)
+                if not item.get("sec_uid"):
+                    item["sec_uid"] = a.get("sec_uid") or ""
+                updated += 1
             else:
-                item.pop("interval", None)
-            if not item.get("sec_uid"):
-                item["sec_uid"] = a.get("sec_uid") or ""
-            updated += 1
-        else:
-            nw = {
-                "uid": u, "sec_uid": a.get("sec_uid") or "",
-                "nickname": a.get("nickname") or "", "added_at": WC.now_str(),
-                "enabled": True,
-                # 新加入 → 先把现有作品整体扫一遍（见 _watch_add 里的说明）
-                "full_scan": True,
-            }
-            if interval:
-                nw["interval"] = interval
-            watch["authors"].append(nw)
-            added += 1
-    if added or updated:
-        WC.save_watch(watch)
+                nw = {
+                    "uid": u, "sec_uid": a.get("sec_uid") or "",
+                    "nickname": a.get("nickname") or "", "added_at": WC.now_str(),
+                    "enabled": True,
+                    # 新加入 → 先把现有作品整体扫一遍（见 _watch_add 里的说明）
+                    "full_scan": True,
+                }
+                if interval:
+                    nw["interval"] = interval
+                watch["authors"].append(nw)
+                added += 1
+        if added or updated:
+            WC.save_watch(watch)
+        count = len(watch.get("authors") or [])
+    finally:
+        _WATCH_WLOCK.release()
 
     started, err = False, ""
     if data.get("start", True) and (added or updated):
@@ -4280,7 +4300,7 @@ def _watch_add_batch(data):
     return {"ok": True, "added": added, "updated": updated,
             "unknown": unknown, "interval": interval,
             "running": started, "error": err,
-            "count": len(watch.get("authors") or [])}
+            "count": count}
 
 
 @_watch_locked
@@ -4314,7 +4334,6 @@ def _watch_toggle(uid, enabled=None):
     return {"ok": True, "enabled": bool(hit.get("enabled"))}
 
 
-@_watch_locked
 def _watch_scan_now(uid):
     """「⚡ 立即全扫」：把这位作者的主页整体翻一遍（不只是第一页）。
 
@@ -4322,32 +4341,42 @@ def _watch_scan_now(uid):
       · 在追更名单里 → 排到队首 + 这一次切全量（`request_scan_now`，写 watch.json）；
       · 不在名单里   → 排一个**一次性**请求（`request_scan_once`，独立小文件），
         扫完就删，不进名单、不写基线、以后不会再查他。
+
+    2026-11-22：写锁只包「读名单 + 写排队标记」这一段，起进程（要等最多 8 秒心跳）
+    挪到锁外。原来整个函数都持锁，一次点击能把「加追更」等所有写操作堵在后面；
+    那天 log() 的 print 又堵在没人读的管道上，这个请求永久卡住 → 追更再也加不进去。
     """
     uid = str(uid or "").strip()
     acc = (CACHE.get("accounts") or {}).get(uid) or {}
     sec = str(acc.get("sec_uid") or "").strip()
     nick = str(acc.get("nickname") or uid)
 
-    if WC.is_watched(uid):
+    if not _WATCH_WLOCK.acquire(timeout=30):
+        return {"ok": False,
+                "error": "上一次追更操作还没结束（等了 30 秒），过一会儿再点一次"}
+    try:
+        if WC.is_watched(uid):
+            try:
+                ok = WC.request_scan_now(uid)
+            except Exception as e:
+                return {"ok": False, "error": "排不进队列：%s: %s" % (type(e).__name__, e)}
+            if not ok:
+                return {"ok": False, "error": "这位作者没有 SEC_UID，排了也查不了 —— 先补上 SEC_UID"}
+            return {"ok": True, "mode": "watch",
+                    "hint": "已排到队首：最多 1 分钟后先扫他，并把主页整体翻一遍（已下过的不会重复下）"}
+
+        if not sec:
+            return {"ok": False,
+                    "error": "这位作者没有 SEC_UID，扫不了 —— 先在 SEC_UID 那一栏填上"}
+
         try:
-            ok = WC.request_scan_now(uid)
+            ok, msg = WC.request_scan_once(uid, sec, nick)
         except Exception as e:
             return {"ok": False, "error": "排不进队列：%s: %s" % (type(e).__name__, e)}
         if not ok:
-            return {"ok": False, "error": "这位作者没有 SEC_UID，排了也查不了 —— 先补上 SEC_UID"}
-        return {"ok": True, "mode": "watch",
-                "hint": "已排到队首：最多 1 分钟后先扫他，并把主页整体翻一遍（已下过的不会重复下）"}
-
-    if not sec:
-        return {"ok": False,
-                "error": "这位作者没有 SEC_UID，扫不了 —— 先在 SEC_UID 那一栏填上"}
-
-    try:
-        ok, msg = WC.request_scan_once(uid, sec, nick)
-    except Exception as e:
-        return {"ok": False, "error": "排不进队列：%s: %s" % (type(e).__name__, e)}
-    if not ok:
-        return {"ok": False, "error": msg}
+            return {"ok": False, "error": msg}
+    finally:
+        _WATCH_WLOCK.release()
 
     # 常驻进程没在跑就拉起来 —— 只有 3.12 那个进程能签名 + 下载；名单为空也允许
     # （一次性全扫本来就跟名单无关），见 _watch_start_locked 的注释
@@ -7825,7 +7854,38 @@ class ReuseHTTPServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def _safe_stdout():
+    """把服务进程的 stdout/stderr 从「没人读的管道」改成文件。
+
+    2026-11-22 事故复盘：服务由后台任务拉起时 stdout 是管道。追更的 log() 每行
+    print(flush=True)，管道缓冲（约 64KB）写满后 print **永久阻塞**；那一次恰好发生在
+    `_watch_scan_now` 里，而它持着 `_WATCH_WLOCK` → 之后所有追更写操作（加追更、
+    改设置、移除、开关）全部堵在这把锁上，界面表现为「点了根本加不进去」。
+    文件写入不会卡在管道上，顺手也留下 data/server.log 可查。
+    在真正的终端里跑（双击 bat 那种窗口）保持原样，用户要看的实时输出不能藏进文件。
+    """
+    try:
+        if sys.stdout and sys.stdout.isatty():
+            return
+    except Exception:
+        pass
+    try:
+        path = os.path.join(paths.DATA_DIR, "server.log")
+        os.makedirs(paths.DATA_DIR, exist_ok=True)
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) > 8 * 1024 * 1024:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass
+        f = open(path, "a", encoding="utf-8", buffering=1)
+        sys.stdout = f
+        sys.stderr = f
+    except Exception:
+        pass
+
+
 def main():
+    _safe_stdout()
     # 检查 data.json 是否存在，不存在则先扫描
     if not os.path.exists(DATA_JSON):
         say("首次运行，先扫描目录生成 data.json...（约 20 分钟）")

@@ -69,7 +69,7 @@ try {
         + ' uiToggleField, uiSaveFields, wvRenderAccounts, queueState, renderQueue,'
         + ' ncState, ncRender, ncRenderFilterRows, ncUpdateScopeSum, ncLatestRange,'
         + ' ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml,'
-        + ' watchBarHtml, WATCH_FREQS };';
+        + ' watchBarHtml, WATCH_FREQS, ndMergeItem };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
     console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
@@ -203,6 +203,28 @@ chk('每组数量关了', !/nd-cnt/.test(nd), '');
 chk('发布时间关了', !/nd-time/.test(cardN), '');
 chk('等级还在', /mini-tag/.test(nd), '');
 Object.keys(T.uiFields.newdl).forEach((k) => { T.uiFields.newdl[k] = true; });
+
+// 2026-11-23 用户报「作品呢？」：实况图帖（静帧 jpeg + 3 秒动效 mp4 同一条）在新下载里
+// 只翻得出 2 段 mp4，3 张图被聚合逻辑吞了。口径：**一个文件都不许丢**，
+// is_video 只决定卡片封面走抽帧、不再影响 rels。
+console.log('\n[6b] 新下载页：图 + 动效混排的作品，文件一个都不许丢');
+const live = { rel: 'x/2026-11-23-a-你这样_4.mp4',
+    rels: ['x/2026-11-23-a-你这样_1.jpeg', 'x/2026-11-23-a-你这样_2.jpeg',
+        'x/2026-11-23-a-你这样_3.mp4', 'x/2026-11-23-a-你这样_4.mp4',
+        'x/2026-11-23-a-你这样_5.jpeg'],
+    date: '2026-11-23', desc: '你这样', is_video: true, files: 5, size: 1, mtime: 1 };
+let liveCard = T.ndCard(live, '实况作者', 0, 0);
+chk('角标写 5 个文件（不是 2）', liveCard.indexOf('<span class="nd-multi">5</span>') >= 0,
+    liveCard.slice(liveCard.indexOf('nd-multi') - 40, liveCard.indexOf('nd-multi') + 40));
+const gm = { uid: 'um', nickname: '跨页', items: [] };
+T.ndMergeItem(gm, { rel: 'x/a_1.jpeg', rels: ['x/a_1.jpeg', 'x/a_2.jpeg'],
+    date: '2026-11-23', desc: 'x', is_video: false, files: 2, mtime: 2 });
+T.ndMergeItem(gm, { rel: 'x/a_3.mp4', rels: ['x/a_3.mp4'],
+    date: '2026-11-23', desc: 'x', is_video: true, files: 1, mtime: 3 });
+chk('跨页合并后 rels = 3（图没被视频顶掉）', gm.items[0].rels.length === 3,
+    JSON.stringify(gm.items[0].rels));
+chk('门面仍是视频', gm.items[0].is_video === true && /\.mp4$/.test(gm.items[0].rel),
+    gm.items[0].rel);
 
 console.log('\n[7] 导出预览行：四个字段都在（隐藏交给 CSS）');
 const rowHtml = T.previewRowHtml({ uid: 'u4', nickname: '预览作者', alias: '', level: '夯',

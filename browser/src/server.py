@@ -4992,17 +4992,19 @@ class Handler(BaseHTTPRequestHandler):
             if hit is not None:
                 hit["files"] += 1
                 hit["size"] += f["size"]
-                if is_video:
-                    if not hit["is_video"]:
-                        # 之前收到的是封面图，这条其实是视频 → 换成视频，把图丢掉
-                        hit["is_video"] = True
-                        hit["rel"] = f["rel"]
-                        hit["rels"] = [f["rel"]]
-                    else:
-                        hit["rels"].append(f["rel"])
-                elif not hit["is_video"]:
-                    # 只有图文作品才把每一张都收着（灯箱里能一张张翻）
-                    hit["rels"].append(f["rel"])
+                # 2026-11-23 修：**每个文件都要收进 rels**，一个都不许丢。
+                # 原来是「视频优先当封面：遇到视频就把之前收到的图丢掉、之后的图也不再收」，
+                # 这条规则是为「视频作品 + 它的封面图」写的；但抖音**实况图帖/图文混排**
+                # （图 + 3 秒动效 mp4 同一条，全库 5000+ 个作品）也会命中，
+                # 结果 5 个文件只翻得出 2 段 mp4（用户报「作品呢？」就是这个：
+                # 作者页 5 个都在，新下载里角标 2、灯箱 1/2）。
+                # 真正的「视频 + 封面图」全库只有 21 个（同序号又是图又是视频），
+                # 那点多一项的代价远小于吞掉 5000 个作品的图。
+                hit["rels"].append(f["rel"])
+                if is_video and not hit["is_video"]:
+                    # 门面仍然是视频（卡片封面走抽帧），只是不再丢图
+                    hit["is_video"] = True
+                    hit["rel"] = f["rel"]
                 continue
             g = groups.get(f["uid"])
             if g is None:

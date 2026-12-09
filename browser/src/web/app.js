@@ -9355,13 +9355,12 @@ function ndMergeItem(g, it) {
     hit.files = (hit.files || 1) + (it.files || 1);
     hit.size = (hit.size || 0) + (it.size || 0);
     hit.mtime = Math.max(hit.mtime || 0, it.mtime || 0);
+    // 2026-11-23：跨页也是「文件全收」（和服务端同一口径）。
+    // 以前遇到视频就把图换成视频、丢掉已收的图 —— 实况图帖翻页进来会只剩动效 mp4。
+    hit.rels = hit.rels.concat(it.rels);
     if (it.is_video && !hit.is_video) {
-        // 上一页只看到封面图，这一页才看到视频 → 换成视频当门面（跟服务端同一套规则）
         hit.is_video = true;
-        hit.rel = it.rel;
-        hit.rels = it.rels.slice();
-    } else if (!it.is_video && !hit.is_video) {
-        hit.rels = hit.rels.concat(it.rels);
+        hit.rel = it.rel;           // 门面用视频（卡片封面走抽帧），图照样留在 rels 里
     }
     if (hit.rels.length > 1) {
         hit.rels = Array.from(new Set(hit.rels)).sort((a, b) => {
@@ -9659,7 +9658,10 @@ function ndOpenCard(el) {
         const rels = (it.rels && it.rels.length) ? it.rels : [it.rel];
         if (k < ii) start += rels.length;
         rels.forEach((rel, n) => slides.push({
-            rel, rels, n, date: it.date, desc: it.desc, isVideo: it.is_video,
+            rel, rels, n, date: it.date, desc: it.desc,
+            // 一条作品里可能图和视频并存（实况图帖：静帧 jpeg + 3 秒动效 mp4），
+            // 所以按**这一项自己的扩展名**判，不能用整条的 it.is_video（会把图当视频播）
+            isVideo: VIDEO_EXT_RE.test(rel),
         }));
     });
     if (!slides.length) return;
@@ -9742,22 +9744,29 @@ function ndPlayRandom() {
 //      ② 点大图 → 在 .ndp-stage 里把 object-fit 从 contain 换成 zoom（就地放大、出滚动条），
 //         再点一下复原 —— 不开遮罩、不进全屏，播放区那个框还是原来那么大。
 
-// 缩略图带：只有「当前作品是多图」时才显示，单图/视频直接清空
+// 缩略图带：这条作品「有图」且不止一项时才显示（纯视频作品不画）
+// 2026-11-23：判据从「当前这项是不是视频」改成「整条里有没有图」。
+// 实况图帖是图+动效混排，翻到动效那一段时带子不该整条消失；视频项用抽帧当缩略图，
+// 这样带上每一项和 rels 的下标一一对应（ndpPickSlide 靠下标取项）。
 function ndpStripRender() {
     const wrap = document.getElementById('ndpStrip');
     if (!wrap) return;
     const rels = ndPlay.rels || [];
     const s = ndPlay.slides[ndPlay.index];
-    // 视频不带缩略图带；只有一张图的也没必要画
-    if (!s || s.isVideo || rels.length < 2) {
+    const hasImg = rels.some((r) => IMAGE_EXT_RE.test(r));
+    if (!s || !hasImg || rels.length < 2) {
         wrap.innerHTML = '';
         wrap.classList.add('hidden');
         return;
     }
     wrap.classList.remove('hidden');
-    wrap.innerHTML = rels.map((rel, k) => `<img class="ndp-thumb${k === ndPlay.cur ? ' on' : ''}"
-        data-k="${k}" src="${mediaUrl(rel)}" alt="" onclick="ndpPickSlide(${k})"
-        title="第 ${k + 1} 张 / 共 ${rels.length} 张">`).join('');
+    wrap.innerHTML = rels.map((rel, k) => {
+        const isVid = VIDEO_EXT_RE.test(rel);
+        const src = isVid ? ('/thumb?path=' + encodeURIComponent(rel)) : mediaUrl(rel);
+        return `<img class="ndp-thumb${k === ndPlay.cur ? ' on' : ''}"
+        data-k="${k}" src="${src}" alt="" onclick="ndpPickSlide(${k})"
+        title="第 ${k + 1} 张 / 共 ${rels.length} 张${isVid ? '（动图）' : ''}">`;
+    }).join('');
 }
 
 function ndpStripReset() {

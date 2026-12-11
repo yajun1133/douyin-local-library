@@ -60,6 +60,16 @@ def init_env():
     os.add_dll_directory(os.path.abspath(os.path.join(LIB_DIR, "curl_cffi.libs")))
     if LIB_DIR not in sys.path:
         sys.path.insert(0, os.path.abspath(LIB_DIR))
+    # 2026-11-25：profile_helper 用本函数初始化后 import curl_cffi，
+    # 而 curl_cffi / urllib 都会读 HTTP(S)_PROXY。本机这个变量是按会话注入的
+    # （127.0.0.1:<随机端口>），常驻子进程继承下来 → 端口一关就成批
+    # 「Failed to connect to www.douyin.com:443 over proxy 127.0.0.1」。
+    # 抖音直连一直通，这里一律清掉。
+    for _k in ("http_proxy", "https_proxy", "all_proxy",
+               "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        os.environ.pop(_k, None)
+    os.environ["NO_PROXY"] = "*"
+    os.environ["no_proxy"] = "*"
 
 
 def load_cookie():

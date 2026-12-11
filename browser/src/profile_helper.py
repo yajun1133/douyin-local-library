@@ -41,10 +41,14 @@ BASE_PARAMS = {
 HEADERS = {"User-Agent": F.UA, "Referer": "https://www.douyin.com/"}
 COOKIE = F.load_cookie()
 
+# init_env() 已经把代理环境变量清掉了，这里再显式传一次作双保险
+# （2026-11-25：这条链路曾整批走死代理，界面显示「查询失败：… over proxy 127.0.0.1」）
+NO_PROXY_OPTS = {"proxies": {"http": "", "https": ""}}
+
 
 def _get(url, params):
     r = cr.get(url, params=params, headers=HEADERS, cookies=COOKIE,
-               impersonate="chrome131", timeout=15)
+               impersonate="chrome131", timeout=15, **NO_PROXY_OPTS)
     return json.loads(r.text)
 
 
@@ -52,7 +56,8 @@ def sec_to_uid(sec_uid):
     """sec_uid → uid（登录态批量接口，单个也能查）"""
     r = cr.post(IM_URL, params=BASE_PARAMS,
                 data={"sec_user_ids": json.dumps([sec_uid])},
-                headers=HEADERS, cookies=COOKIE, impersonate="chrome131", timeout=15)
+                headers=HEADERS, cookies=COOKIE, impersonate="chrome131", timeout=15,
+                **NO_PROXY_OPTS)
     for u in (json.loads(r.text).get("data") or []):
         if u.get("uid"):
             return str(u["uid"])

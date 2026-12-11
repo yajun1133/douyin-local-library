@@ -40,6 +40,20 @@ SOURCES = {
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
 
+# curl_cffi 每次请求都读 HTTP(S)_PROXY，本机这个环境变量是**按会话注入**的
+# （http://127.0.0.1:<随机端口>，会话结束端口就没了）。常驻子进程继承下来后会一直用，
+# 于是所有查询变成：
+#   curl: (7) Failed to connect to www.douyin.com:443 over proxy 127.0.0.1
+# 2026-11-25 用户在追更界面看到成批这个错误即此（主循环 watch_core 早在 11-08 就绕过了，
+# 但「查发布时间 / 新作品检测 / 获取资料」走的这条链路一直没绕）。抖音直连一直通。
+NO_PROXY_OPTS = {"proxies": {"http": "", "https": ""}}
+
+
+def no_proxy_opener():
+    """urllib 版：不经任何代理的 opener（urlopen 默认读 HTTP_PROXY）。"""
+    import urllib.request
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 
 def init_env():
     os.add_dll_directory(os.path.abspath(LIB_DIR))
@@ -53,6 +67,13 @@ def init_env():
     if os.path.isdir(src_dir) and src_dir not in sys.path:
         sys.path.insert(0, src_dir)
     os.chdir(DOWNLOADER_DIR)
+    # 在 import curl_cffi 之前把代理环境清掉：curl_cffi 与 urllib 都读这几个键，
+    # 清一次覆盖本进程内所有请求，比在每个调用点挂参数更难漏。
+    for _k in ("http_proxy", "https_proxy", "all_proxy",
+               "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        os.environ.pop(_k, None)
+    os.environ["NO_PROXY"] = "*"
+    os.environ["no_proxy"] = "*"
 
 
 def load_ctx():
@@ -109,7 +130,7 @@ def fetch_page(cr, ab, ck, bi, cursor, count, api_url, referer, retry=3):
                                   content_type="application/x-www-form-urlencoded")
             q["a_bogus"] = abogus
             r = cr.post(api_url, params=q, data=body, headers=make_headers(ck, referer),
-                        impersonate="chrome146", timeout=30)
+                        impersonate="chrome146", timeout=30, **NO_PROXY_OPTS)
             if r.status_code != 200:
                 last = f"HTTP {r.status_code}: {r.text[:120]}"
                 time.sleep(attempt * 1.5)
@@ -164,7 +185,7 @@ def public_aweme_count(sec_uid, timeout=10):
         "Referer": "https://www.douyin.com/",
     })
     try:
-        raw = urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "replace")
+        raw = no_proxy_opener().open(req, timeout=timeout).read().decode("utf-8", "replace")
         d = json.loads(raw)
         if d.get("status_code") == 0:
             ui = d.get("user_info") or {}
@@ -199,7 +220,7 @@ def fetch_author_latest(cr, ab, ck, bi, sec_uid, retry=2):
             q["a_bogus"] = abogus
             r = cr.get("https://www.douyin.com/aweme/v1/web/aweme/post/",
                        params=q, headers=make_headers(ck, "https://www.douyin.com/"),
-                       impersonate="chrome146", timeout=20)
+                       impersonate="chrome146", timeout=20, **NO_PROXY_OPTS)
             if r.status_code != 200:
                 last = f"HTTP {r.status_code}"
                 time.sleep(attempt * 1.2)
@@ -250,7 +271,7 @@ def fetch_author_page(cr, ab, ck, bi, sec_uid, retry=2, count=18):
             r = cr.get("https://www.douyin.com/aweme/v1/web/aweme/post/",
                        params=q,
                        headers=make_headers(ck, "https://www.douyin.com/user/" + sec_uid),
-                       impersonate="chrome146", timeout=20)
+                       impersonate="chrome146", timeout=20, **NO_PROXY_OPTS)
             if r.status_code != 200:
                 last = "HTTP %s" % r.status_code
                 time.sleep(attempt * 1.2)

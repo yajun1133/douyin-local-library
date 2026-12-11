@@ -41,6 +41,19 @@ def merge_save_user_data(partial):
     return _merge_save_user_data(partial, path=USER_DATA, before_write=_auto_backup)
 
 
+def _urlopen_no_proxy(req, timeout=12):
+    """urllib 请求一律绕开 HTTP_PROXY。
+
+    本机的代理是**按会话注入**的（http://127.0.0.1:<随机端口>），服务是常驻进程，
+    继承下来那个端口一旦没了，所有请求就变成 502 / 连接被拒。2026-10-30 踩过一次
+    （服务自检误判「没在跑」），2026-11-25 又爆在资料查询上（用户看到成批
+    「Failed to connect to www.douyin.com:443 over proxy 127.0.0.1」）。
+    抖音直连一直通，所以这里统一走空 ProxyHandler。
+    """
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return opener.open(req, timeout=timeout)
+
+
 # 内存索引的锁。ThreadingHTTPServer 是多线程的：一个请求线程在
 # `for uid, a in CACHE["accounts"].items()` 遍历时，另一个线程重建索引，
 # 会抛 RuntimeError: dictionary changed size during iteration（表现为随机 500 / 空响应）。
@@ -2874,7 +2887,7 @@ def fetch_aweme_count(uid, sec_uid=""):
             "Referer": "https://www.douyin.com/",
         })
         try:
-            raw = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "replace")
+            raw = _urlopen_no_proxy(req, timeout=12).read().decode("utf-8", "replace")
             d = json.loads(raw)
             if d.get("status_code") == 0:
                 ui = d.get("user_info") or {}
@@ -7735,7 +7748,7 @@ def fetch_profile_public(sec_uid):
         "Referer": "https://www.douyin.com/",
     })
     try:
-        with urllib.request.urlopen(req, timeout=12) as r:
+        with _urlopen_no_proxy(req, timeout=12) as r:
             d = json.loads(r.read().decode("utf-8"))
     except Exception as e:
         return {"ok": False, "error": "请求失败: %s" % e}

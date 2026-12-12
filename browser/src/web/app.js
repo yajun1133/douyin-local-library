@@ -7853,8 +7853,16 @@ function renderQueue() {
                 ${it.note ? ' · ' + escapeHtml(it.note) : ''}
             </div>` : '';
         const sec = String(it.sec_uid || '');
-        return `<div class="queue-item" ${uid ? `onclick="queueOpenAuthor('${escapeHtml(uid)}')"` : ''}
-                     title="${uid ? '点开这位作者的详情页' : ''}">
+        // 2026-11-25：查询失败（例如接口走了已关闭的本地代理）的条目 uid 是空的。
+        // 以前只在有 uid 时才挂 onclick，于是这些行点了完全没反应，看着像「点不进主页」。
+        // 现在只要还有 sec_uid 就让它可点：点一下按 sec_uid 补查一次（服务端查 UID 并建档）。
+        const canOpen = !!(uid || sec);
+        const openTip = uid
+            ? '点开这位作者的详情页'
+            : (sec ? '这条之前查询失败没拿到 UID；点一下按 SEC_UID 补查，成功后直接进主页'
+                   : '既没有 UID 也没有 SEC_UID，只能先从待下载区移除');
+        return `<div class="queue-item" ${canOpen ? `onclick="queueOpenAuthor('${escapeHtml(uid)}', '${escapeHtml(sec)}', this)"` : ''}
+                     title="${openTip}">
             <div class="queue-item-main">
                 <span class="queue-nick">${escapeHtml(it.nickname || it.uid || '未命名')}</span>
                 ${tags}${wqTag}${st}
@@ -8068,9 +8076,59 @@ async function queueRefreshClick() {
     else showToast('已刷新：' + queueState.items.length + ' 位待下载');
 }
 
-function queueOpenAuthor(uid) {
-    if (typeof openAuthor === 'function' && uid) openAuthor(uid);
-    else showToast('请先刷新作者列表');
+// 2026-11-25：待下载区里「查询失败」的条目 uid 是空的（推送那一刻接口没通），
+// 以前这种行连 onclick 都不挂，用户看着一条条躺着却点不进主页，刷新也没用
+// （空 uid 存在队列文件里，刷新只是又渲染一遍）。
+// 现在：有 uid 直接开详情页；没 uid 但有 sec_uid，就拿它去 /api/create_author 补查
+// （服务端查 UID + 建档，和推送时的建档是同一个接口），拿到 uid 再打开。
+async function queueOpenAuthor(uid, sec, el) {
+    uid = String(uid || '');
+    sec = String(sec || '');
+    if (uid) { openAuthor(uid); return; }
+    if (!sec) { showToast('这一条没有 SEC_UID，没法补查；先移除再重新推送一次'); return; }
+    if (el && el.dataset.busy === '1') return;   // 连点别发两遍建档
+    if (el) { el.dataset.busy = '1'; el.classList.add('queue-busy'); }
+    showToast('正在按 SEC_UID 补查这个账号…');
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 35000);
+    try {
+        const r = await fetch('/api/create_author', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sec_uid: sec }),
+            signal: ac.signal,
+        });
+        const d = await r.json();
+        if (!d.ok || !d.uid) {
+            showToast('补查没成功：' + ((d && d.error) || ('HTTP ' + r.status)));
+            return;
+        }
+        showToast('已补到 UID，正在打开主页');
+        // 本地那份队列状态先改掉：不然这一行还挂着「查询失败」的红条，看着像没修好。
+        const it = (queueState.items || []).find((x) => String(x.sec_uid || '') === sec);
+        if (it) {
+            it.uid = String(d.uid);
+            it.created = true;
+            it.note = '';
+            if (d.nickname && !it.nickname) it.nickname = d.nickname;
+            renderQueue();
+        }
+        openAuthor(String(d.uid));
+        // 队列文件里 uid 仍是空的（那是推送时建档失败写下的）。8790 的 /queue 每次会用
+        // 本地索引 backfill，但得先让它重建索引才认得这位新作者，所以这里异步补一刀，
+        // 不挡「进主页」这件事。
+        (async () => {
+            try { await queueFetch('/refresh'); } catch (e) { /* 8790 没开就算了 */ }
+            setTimeout(() => { if (typeof refreshQueue === 'function') refreshQueue(); }, 1200);
+        })();
+    } catch (e) {
+        showToast(e && e.name === 'AbortError'
+            ? '补查超时（35 秒没应答）：服务端可能正忙，稍后再点一次'
+            : ('补查失败：' + ((e && e.message) || e)));
+    } finally {
+        clearTimeout(timer);
+        if (el) { delete el.dataset.busy; el.classList.remove('queue-busy'); }
+    }
 }
 
 async function openExportView() {

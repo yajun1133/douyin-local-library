@@ -675,14 +675,20 @@ class Queue:
             for it in self.data["items"]:
                 uid = str(it.get("uid") or "").strip()
                 sec = str(it.get("sec_uid") or "").strip()
+                changed = False
                 if not uid and sec:
                     uid = index.by_sec.get(sec) or ""
                     if uid:
                         it["uid"] = uid
+                        # 2026-11-25：补到 uid 也必须算「有变化」，否则下面没有其它缺失字段时
+                        # 不会 _save —— 内存里补上了，重启（或下一次快照）又变回空，
+                        # 界面上的「查询失败」条目永远点不进主页。
+                        changed = True
                 rec = index.authors.get(uid) if uid else None
                 if not rec:
+                    if changed:
+                        fixed += 1
                     continue
-                changed = False
                 for k, src in (("nickname", "nickname"), ("douyin_id", "douyin_id"),
                                ("level", "level"), ("status", "status")):
                     if not (it.get(k) or "").strip() and (rec.get(src) or "").strip():

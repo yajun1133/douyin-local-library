@@ -4305,7 +4305,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c196';
+    content: 'v20261115c197';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -7805,3 +7805,9 @@ details > summary:focus-visible {
 .app-update-tip b { font-weight: 700; }
 .app-update-tip:hover { filter: brightness(1.06); }
 @keyframes appTipIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* 待下载区「按 SEC_UID 补查」进行中（2026-11-25）：点一下要等 1~2 秒，
+   给个明确的忙碌态，免得用户以为又没反应、连点几次。 */
+.queue-item.queue-busy {
+    opacity: .65; cursor: progress; border-color: #ff6b35; background: #fffaf7;
+}

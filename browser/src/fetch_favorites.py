@@ -252,8 +252,12 @@ def fetch_author_page(cr, ab, ck, bi, sec_uid, retry=2, count=18):
     —— 「有没有新作品」不能只看最新那条的时间：本地 works 只有日期（年-月-日），
     而作者可能今天发了第三条，日期比出来是一样的。有了 ID 就能和已下载 ID 全集硬比。
 
-    items: `[{"id": "7...", "ct": 1760000000}, ...]`，按 create_time 倒序
+    items: `[{"id": "7...", "ct": 1760000000, "desc": "文案"}, ...]`，按 create_time 倒序
     err:   非空 = 这次没拿到（HTTP/状态码/异常），items 一定是空列表
+
+    `desc` 是给新作品检测「按描述认亲」用的（2026-11-26）：本地大量老作品的文件名是
+    DouK 老格式（不带作品 ID），只按 ID 判会把它们全当新作品。描述可以乱码/为空，
+    认不出时上游还有日期那层兜底。
     """
     items, last = [], ""
     if not sec_uid:
@@ -289,7 +293,7 @@ def fetch_author_page(cr, ab, ck, bi, sec_uid, retry=2, count=18):
                     ct = int((a or {}).get("create_time") or 0)
                 except (TypeError, ValueError):
                     ct = 0
-                items.append({"id": aid, "ct": ct})
+                items.append({"id": aid, "ct": ct, "desc": str((a or {}).get("desc") or "")})
             items.sort(key=lambda x: -int(x.get("ct") or 0))
             return items, ""
         except Exception as e:

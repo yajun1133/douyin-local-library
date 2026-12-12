@@ -36,13 +36,15 @@ def page(ids_cts):
     return [{"id": str(a), "ct": int(c)} for a, c in ids_cts]
 
 
-print("\n[1] 按作品 ID 判新（本地只有日期，必须靠 ID）")
+print("\n[1] 按作品 ID 认旧（认得出就一定是旧）")
 local = NC.local_of([{"date": "2026-11-17"}, {"date": "2026-11-10"}])
 known = {"1001", "1002", "1003"}
 r = NC.classify(page([("2001", ts("2026-11-18 09:09")), ("2002", ts("2026-11-17 20:17")),
                       ("1001", ts("2026-11-16 11:00"))]),
                 local, known, aweme_count=3, status="正常")
-chk("两条本地没有的 → 有更新 +2", r["kind"] == NC.KIND_NEW and r["new_n"] == 2, r)
+chk("只有发布日更晚的那条算新 → 有更新 +1", r["kind"] == NC.KIND_NEW and r["new_n"] == 1, r)
+chk("同日那条不算新，记进 unclear_n", r["unclear_n"] == 1, r)
+chk("ID 认出的条数记下来", r["by_id"] == 1, r)
 chk("判定方式记的是 id", r["method"] == "id", r["method"])
 chk("抖音最新时间是整页最大值（不是第一条）", r["douyin_latest"].startswith("2026-11-18"), r["douyin_latest"])
 
@@ -50,6 +52,39 @@ r = NC.classify(page([("1001", ts("2026-11-16 11:00")), ("1002", ts("2026-11-15 
                 local, known)
 chk("全是本地已有的 → 没更新", r["kind"] == NC.KIND_SAME and r["new_n"] == 0, r)
 chk("没更新不带疑似解封", r["unban"] is False, r["unban"])
+
+print("\n[1b] 2026-11-26 事故回归：本地文件名不带作品 ID，不能一律判新")
+# 用户实况：某作者本地 240 条作品、两边最新发布日完全一致，第一页 18 条里 16 条
+# 的 aweme_id 不在 DouK 记录里（老文件名没有 ID）→ 旧逻辑报「有更新 +16」。
+loc240 = NC.local_of([{"date": "2026-05-24", "desc": "#穿搭"},
+                      {"date": "2026-05-24", "desc": ""},
+                      {"date": "2026-03-31", "desc": "#简约穿搭 #日常穿搭"}])
+p18 = ([{"id": "5000", "ct": ts("2026-05-24 19:13"), "desc": "#穿搭"}]
+       + [{"id": str(5000 + i), "ct": ts("2026-05-24 19:13") - i * 3600, "desc": "别的文案"}
+          for i in range(1, 16)]
+       + [{"id": "5000x", "ct": ts("2026-03-31 10:00"), "desc": "#简约穿搭 #日常穿搭"},
+          {"id": "5001x", "ct": ts("2026-03-30 10:00"), "desc": "认不出的文案"}])
+# 描述认亲桩：只认「本地那天确实有这条文案」的
+KNOWN_DESC = {("2026-05-24", "#穿搭"), ("2026-03-31", "#简约穿搭 #日常穿搭")}
+
+
+def desc_hit(date, desc):
+    return (date, desc) in KNOWN_DESC
+
+
+r = NC.classify(p18, loc240, set(), desc_known=desc_hit)
+chk("ID 一个都认不出，但同日同文案认得出 → 没更新", r["kind"] == NC.KIND_SAME, r)
+chk("按描述认出的条数记下来", r["by_desc"] == 2, r["by_desc"])
+chk("其余认不出的走 unclear，不算新", r["new_n"] == 0 and r["unclear_n"] == 16, r)
+chk("说明里写清「认不出来但日期不晚于本地最新」", "认不出" in (r["reason"] or ""), r["reason"])
+
+r = NC.classify(page([("6001", ts("2026-05-25 08:00"))]), loc240, set(), desc_known=desc_hit)
+chk("发布日比本地最新一天更晚 → 有更新 +1", r["kind"] == NC.KIND_NEW and r["new_n"] == 1, r)
+
+print("\n[1c] 本地 works 里的作品 ID 也算已知（比下载记录更贴近实际盘上有什么）")
+r = NC.classify(page([("8888", ts("2026-05-24 19:13"))]),
+                NC.local_of([{"date": "2026-05-24", "aid": "8888"}]), set())
+chk("文件名里的 ID 直接认成旧 → 没更新", r["kind"] == NC.KIND_SAME and r["by_id"] == 1, r)
 
 print("\n[2] 整页都是新的 → 标「还有更早的没翻到」")
 full = page([(str(9000 + i), ts("2026-11-18 09:09") - i * 60) for i in range(18)])
@@ -103,11 +138,13 @@ chk("没更新 1 / 没作品 1 / 没查到 1",
     s[NC.KIND_SAME] == 1 and s[NC.KIND_EMPTY] == 1 and s[NC.KIND_FAIL] == 1, s)
 chk("total 只数认识的类别", s["total"] == 5, s)
 
-print("\n[7] local_of：作品数与最新日期")
-lo = NC.local_of([{"date": "2026-01-02"}, {"date": "2026-11-17"}, {"date": ""}])
+print("\n[7] local_of：作品数 / 最新日期 / 本地文件名里的作品 ID")
+lo = NC.local_of([{"date": "2026-01-02"}, {"date": "2026-11-17", "aid": "777"},
+                  {"date": ""}])
 chk("count=3", lo["count"] == 3, lo)
 chk("latest 取最大日期", lo["latest"] == "2026-11-17", lo)
-chk("空列表不炸", NC.local_of(None) == {"count": 0, "latest": ""}, NC.local_of(None))
+chk("本地文件名里带 ID 的收进 ids", lo["ids"] == {"777"}, lo)
+chk("空列表不炸", NC.local_of(None) == {"count": 0, "latest": "", "ids": set()}, NC.local_of(None))
 
 print("\n========================")
 if FAIL:

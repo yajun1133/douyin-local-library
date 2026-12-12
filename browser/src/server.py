@@ -3241,6 +3241,41 @@ def newcheck_worker(filters=None, limit=0):
             known = set(WC.douk_id_set()) | set(WC.watch_downloaded_ids())
         except Exception:
             known = set()
+        # 本地库的 (日期, 描述) 索引：ID 认不出时按「同一天 + 同文案」认亲（2026-11-26）。
+        # 为什么非要这一层：本地 28 万条里大量是 DouK 老文件名（`日期-昵称-描述`，不带
+        # 作品 ID），DouK 的 download_data 也没记 → 只按 ID 判时，一位本地 240 条作品、
+        # 两边最新发布日期完全一致的作者会被判成「有更新 +16」，用户当场质疑。
+        lib_idx, desc_len = {}, 64
+        try:
+            lib_idx, _lfolders = WC.load_library_index()
+        except Exception as e:
+            print("[newcheck] 读本地作品索引失败（这一轮只按 ID + 日期判）：%s" % e, flush=True)
+            lib_idx = {}
+        try:
+            # 注意：load_settings 是**本文件**的函数，watch_core 里没有（2026-11-26 踩过：
+            # 写成 WC.load_settings() 直接 AttributeError，被外层 except 吞掉后整层描述认亲
+            # 静默失效，结果照样报「有更新 +16」）
+            desc_len = int(load_settings().get("desc_len") or 64)
+        except Exception:
+            desc_len = 64
+        _date_idx_cache = {}
+
+        def _desc_known_for(uid):
+            """给这位作者造一个 `(date, desc) -> 本地有没有` 的回调（口径就是 is_known）。"""
+            local_set = lib_idx.get(str(uid)) or set()
+            if not local_set:
+                return None
+            di = _date_idx_cache.get(str(uid))
+            if di is None:
+                di = WC.build_date_index(local_set)
+                _date_idx_cache[str(uid)] = di
+
+            def _hit(date, desc):
+                try:
+                    return bool(WC.is_known(local_set, di, date, desc, desc_len))
+                except Exception:
+                    return False
+            return _hit
         with _NEWCHECK_LOCK:
             NEWCHECK_STATE.update(running=True, done=0, total=len(items), stop=False,
                                   new=0, same=0, empty=0, fail=0, error="",
@@ -3263,7 +3298,10 @@ def newcheck_worker(filters=None, limit=0):
             elif res.get("ids"):
                 ids = [str(x) for x in (res.get("ids") or [])]
                 cts = [int(x or 0) for x in (res.get("cts") or [])]
-                page = [{"id": aid, "ct": (cts[j] if j < len(cts) else 0)}
+                descs = res.get("descs") or []
+                page = [{"id": aid,
+                         "ct": (cts[j] if j < len(cts) else 0),
+                         "desc": (str(descs[j]) if j < len(descs) else "")}
                         for j, aid in enumerate(ids)]
                 cnt = res.get("aweme_count")
             else:
@@ -3276,7 +3314,7 @@ def newcheck_worker(filters=None, limit=0):
             works = ((CACHE.get("accounts") or {}).get(uid) or {}).get("works") or []
             r = NC.classify(page, NC.local_of(works), known, cnt,
                             dead=dead, empty=empty, err=err, status=st_name,
-                            page_size=NEWCHECK_PAGE_SIZE)
+                            page_size=NEWCHECK_PAGE_SIZE, desc_known=_desc_known_for(uid))
             rec = {"uid": uid, "nickname": nick, "status": st_name,
                    "at": time.strftime("%Y-%m-%d %H:%M:%S")}
             rec.update(r)
@@ -3344,7 +3382,9 @@ def _newcheck_status():
         r["local_count"] = lo["count"]
         r["local_latest"] = lo["latest"]
         # 老缓存（这一版之前的检测结果）没有这些字段，补齐 —— 否则面板拿到一堆 undefined
-        for k, dv in (("kind", NC.KIND_SAME), ("new_n", 0), ("page_n", 0), ("page_full", False),
+        for k, dv in (("kind", NC.KIND_SAME), ("new_n", 0), ("unclear_n", 0),
+                      ("by_id", 0), ("by_desc", 0),
+                      ("page_n", 0), ("page_full", False),
                       ("douyin_latest", ""), ("douyin_ts", 0), ("douyin_count", None),
                       ("method", ""), ("reason", ""), ("unban", False), ("revealed", False)):
             r.setdefault(k, dv)

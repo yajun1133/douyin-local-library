@@ -6320,10 +6320,18 @@ function ncShort(ts) {
 
 function ncBadge(r) {
     const k = r.kind;
+    // 判新依据（2026-11-26）：第一页每条先按作品 ID 认，认不出再按「同一天 + 同文案」认，
+    // 都不认出的只有「发布日比本地最新一天更晚」才算新。所以 hover 要说清这三档，
+    // 不然用户看到「+16」和「本地最新时间一样」只会觉得逻辑错了。
+    const why = [];
+    if (r.by_id) why.push('按作品 ID 认出 ' + r.by_id + ' 条');
+    if (r.by_desc) why.push('按同日同文案认出 ' + r.by_desc + ' 条');
+    if (r.unclear_n) why.push('另有 ' + r.unclear_n + ' 条认不出、但发布日期不晚于本地最新一天，没算新');
+    const whyTip = why.length ? ('（' + why.join('；') + '）') : '';
     if (k === 'new') {
         const n = (r.new_n || 0) + (r.page_full ? '+' : '');
-        return '<span class="nc-badge new" title="第一页里有 ' + (r.new_n || 0) + ' 条本地没有的作品'
-            + (r.page_full ? '（整页都是新的，更早的还没翻到）' : '') + '">有更新 +' + n + '</span>';
+        return '<span class="nc-badge new" title="第一页里有 ' + (r.new_n || 0) + ' 条发布日期晚于本地最新一天的作品'
+            + (r.page_full ? '（整页都是新的，更早的还没翻到）' : '') + whyTip + '">有更新 +' + n + '</span>';
     }
     if (k === 'empty') {
         return '<span class="nc-badge empty" title="抖音上一条公开作品都没有（封号 / 私密 / 清空）">没作品</span>';
@@ -6331,7 +6339,7 @@ function ncBadge(r) {
     if (k === 'fail') {
         return '<span class="nc-badge fail" title="' + escapeHtml(r.reason || '没查到') + '">没查到</span>';
     }
-    return '<span class="nc-badge same" title="主页能打开，但第一页全是本地已有的">没更新</span>';
+    return '<span class="nc-badge same" title="主页能打开，第一页没有比本地更新的作品' + escapeHtml(whyTip) + '">没更新</span>';
 }
 
 function ncMatch(r, f) {

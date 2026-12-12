@@ -61,7 +61,9 @@ def main():
                   flush=True)
             continue
         if req.get("items"):
-            # 新作品检测：整页 ID + 时间 + 抖音作品数，一次请求带回来
+            # 新作品检测：整页 ID + 时间 + 描述 + 抖音作品数，一次请求带回来。
+            # descs 是 2026-11-26 加的：本地大量作品文件名没有作品 ID（DouK 老格式），
+            # 只按 ID 判会把已有的老作品全当新的 → 还要能按「同一天 + 同文案」认亲。
             page, perr = ff.fetch_author_page(cr, ab, ck, bi, sec)
             cnt = ff.public_aweme_count(sec)
             cts = [int(p.get("ct") or 0) for p in page]
@@ -69,6 +71,7 @@ def main():
             out = {"ok": not perr, "uid": uid, "error": perr or "",
                    "latest": (datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else ""),
                    "ts": ts, "ids": [p["id"] for p in page], "cts": cts,
+                   "descs": [str(p.get("desc") or "") for p in page],
                    "aweme_count": cnt if isinstance(cnt, int) else None}
             if not page and not perr:
                 # 和下面的单条查询同样的分口径：作品数为 0 = 真没作品；

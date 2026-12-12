@@ -242,7 +242,7 @@ workKindOf(w)    // 按动图段数归类：1 段 → live_single，≥2 段 →
 | `/api/latest_refresh` | POST | `{action:start\|stop, limit, force?}` | 后台批量查发布时间（`latest_worker`：3.5s±jitter、≤100/轮、**每 25 个停 30 秒**、连续 8 个失败熔断、7 天内查过的跳过；`force:true` 忽略 TTL 全量重查） |
 | `/api/latest_status` | GET | — | `{running, done, total, succeeded, failed, empty, dead, skipped, pausing, error, last_error, cached, ttl_days}`；`empty` = 无公开作品、`dead` = SEC_UID 已失效（两者都不计失败、不进熔断），`pausing` = 正在那 30 秒空档里，`last_error` = 最近一个真失败账号的「昵称：原因」 |
 | `/api/new_check` | POST | `{action:start\|stop\|clear, filters?:{}, limit?}` | 新作品检测：start 起后台线程（`newcheck_worker`）。**范围走 `filters`**，形状同导出页（`{level:[],status:[],tag:[],freq:[],watch:[],cover:[],latest_after,latest_before,match:{level:'or'\|'not',…}}`），判定直接调 `_attr_uids` → `_build_attr_tests`（四处筛选同一份口径）；不传 = 全部有 SEC_UID 的号。start 会**先清空上一批结果**并**暂停追更**（跑完/出错/手动停止都会在 finally 里重新拉起）。`limit` 为空/0 = 不限，否则封顶 600。**「查发布时间」在跑时拒绝启动**。start 抢位在本线程锁内完成，连点两次不会起两个线程 |
-| `/api/new_check/status` | GET | — | `{running, done, total, new, same, empty, fail, error, last_error, pausing, filters{}, watch_paused, watch_resumed, started, finished, counts{}, results[]}`；`results[]` 每行 `{uid, nickname, status, cover, kind, new_n, page_n, page_full, douyin_latest, douyin_ts, douyin_count, local_latest, local_count, method, reason, unban, revealed, at}`，`kind` 四选一 `new/same/empty/fail`。昵称/状态/封面/本地作品数按**当下**的库刷新，结论仍是检测那次算的 |
+| `/api/new_check/status` | GET | — | `{running, done, total, new, same, empty, fail, error, last_error, pausing, filters{}, watch_paused, watch_resumed, started, finished, counts{}, results[]}`；`results[]` 每行 `{uid, nickname, status, cover, kind, new_n, unclear_n, by_id, by_desc, page_n, page_full, douyin_latest, douyin_ts, douyin_count, local_latest, local_count, method, reason, unban, revealed, at}`，`kind` 四选一 `new/same/empty/fail`。`by_id` / `by_desc` / `unclear_n` = 第一页 18 条分别「按 ID 认出 / 按同日同文案认出 / 认不出但日期不晚于本地最新」的条数（2026-11-26 加，面板 hover 用）。昵称/状态/封面/本地作品数按**当下**的库刷新，结论仍是检测那次算的 |
 | `/api/fetch_profile` | POST | `{sec_uid?, uid?}`（给一个就够，优先 uid） | 先走**登录态** `profile/other`（`profile_helper.py` 常驻 3.12 子进程）→ `{ok, uid, sec_uid, nickname, douyin_id, signature, follower_count, aweme_count, source:'login'}`；失败降级公开接口 → `source:'public'` + `partial:true`（拿不到简介）。`sec_uid` 支持整条主页网址（`norm_sec_uid()` 抽纯 id） |
 | `/api/batch_profile` | POST | `{action: start\|stop, fields?, skip_status?, order?}` | 启动/停止「批量获取资料」后台任务。`fields` 要写哪些字段（默认全部 `nickname/douyin_id/signature`，传空数组会回落成全选）；`skip_status` 跳过哪些状态的账号（默认 `["禁言/封号","注销"]`，可选值限 `BATCH_SKIPPABLE`）；`order` 排序（`added` 默认/`added_asc`/`work_count`/`latest`/`earliest`/`nickname`）。已在跑时再 start 返回 409 + `already:true`；结果落盘 `batch_result.json` |
 | `/api/batch_preview` | POST | 同上三个参数 | 按设置**预演**：返回 `{all, total, skipped, statuses, options}`，不真跑。前端用它显示「共 N 个 · 本次将获取 M 个（跳过 K 个）」 |
@@ -688,12 +688,18 @@ DouK 的 `IMAGE_INDEX = -1` / `VIDEO_INDEX = -1` 就是取最后一份。之前�
 | 查发布时间 | 查最新一条作品的发布时间 | `/api/latest_refresh` | 只写缓存 |
 | **🆕 新作品检测** | 判「这批号有没有本地还没有的作品」 | `/api/new_check` + `/api/new_check/status` | 只写 `data/new_check.json` |
 
-**新作品检测（2026-11-18）的四条口径**（改这块先看这几条）：
+**新作品检测（2026-11-18；判新口径 2026-11-26 修正）的五条口径**（改这块先看这几条）：
 
-1. **判新按作品 ID，不按日期**：一个号只打**一次** `aweme/post`（第一页 18 条），拿 `aweme_id` + `create_time`，和「已下载 ID 全集」比（`WC.douk_id_set() | WC.watch_downloaded_ids()`）。本地 `works` 只有「年-月-日」，同一天发两条靠日期分不出来。两个 ID 来源都读不到才退回按日期，并在 `method="date"` 上标明。
+1. **判新必须先「认旧」，三层缺一不可**（2026-11-26 用户报「最新时间明明一样却说有更新」）：一个号只打**一次** `aweme/post`（第一页 18 条），拿 `aweme_id` + `create_time` + `desc`，然后逐条——
+   ① **ID**：`aweme_id` 在「已下载 ID 全集」里（`WC.douk_id_set() | WC.watch_downloaded_ids() | 本地 works 的 aid`）→ 旧；
+   ② **描述**：ID 不在时，用 `desc_known` 回调走追更的 `WC.is_known()`（同一天 + 同文案，容忍省略号 / 表情 / 昵称前缀）→ 旧；
+   ③ **日期**：还认不出，只有**发布日 > 本地最新发布日**才算新；同一天或更早一律不算新，只记 `unclear_n` 并写进 `reason`。
+   **为什么必须这样**：本地 28 万条里大量是 DouK 老文件名 `日期-昵称-描述`（不含作品 ID），DouK 的 `download_data` 也没记它们。实测某作者本地 240 条作品只有 2 条能按 ID 认出 → 旧口径把第一页 16 条全记成「有更新 +16」，而两边最新发布日完全一致。误报比漏报更糟：漏的下次追更会补，误报让人白跑一遍。
+   坑：`load_settings()` 在 **server.py** 里，`watch_core` 没有这个函数（写成 `WC.load_settings()` 会 AttributeError，被外层 except 吞掉后描述层静默失效，症状和没改一样）。
 2. **四类结论，不是三类**：`new` 有更新 / `same` 没更新 / `empty` 没作品（`aweme_count == 0`）/ `fail` 没查到（HTTP 错、SEC_UID 失效、主页有作品却返回空=像被风控）。**「没作品」和「没查到」必须分开**，否则一拨私密号会被当成被限流、把熔断打崩。判定全在 `src/newcheck.py`（纯函数，不联网），`tools/selftest_newcheck.py` 直接 import 测。
 3. **范围 = 和导出页同一套筛选**（7 行：等级 / 状态 / 标签 / 频率 / 追更 / 封面 / 最后下载，每行 ＋/－）。判定**不在前端重写**：`_newcheck_filter_q()` 把前端 `filters` 翻成 query 形状，交给 `_attr_uids()` → `_build_attr_tests()` —— 导出 / 全部作者 / 新下载 / 这里四处共用一份。
 4. **每轮先清空上一批结果**（`_NEWCHECK_CACHE.clear()`），并**暂停追更**、`finally` 里恢复（`_watch_pause_for_check` / `_watch_resume_after_check`）。两条链路共用同一批登录态，同时跑等于请求密度翻倍。
+5. **「有更新 +N」的 N 只数「发布日更晚」的条数**；认不出的同日条数进 `unclear_n`，面板 hover 里分开写「按 ID 认出 X 条 / 按同日同文案认出 Y 条 / 另有 Z 条认不出但日期不晚于本地最新」。别把 `unclear_n` 加进 N，那正是 2026-11-26 的误报来源。
 
 界面：`#ncPanel` 独立一张卡，四类胶囊（带计数）+ 横栏 / 卡片两种视图（存 `localStorage`），行/卡点一下进作者详情页；两个恢复信号分开标 —— 禁言/封号·注销扫到新作品 → `疑似解封`（`unban`），私密账号扫到新作品 → `已转公开`（`revealed`），**都不自动改用户的状态标注**。
 
@@ -852,6 +858,14 @@ PY="C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.ex
 ## 附录 A：最近改动（倒序，最近的在前）
 
 > 2026-11-19 整理：本节**只留 2026-11-06 之后**的改动（按时间倒序）。更早的条目原样搬到 [`archive/CHANGELOG-2026-11-05之前.md`](archive/CHANGELOG-2026-11-05之前.md)；更早的逐版本明细还在 `本地 _archive/ 下的历史详述（含真实账号信息，未随仓库发布）`。
+
+- **2026-11-26 新作品检测误报「有更新 +16」：判新从「只看 ID」改成「ID → 同文案 → 日期」三层认旧**
+  ① **现象**（用户贴截图）：「yy 抖音 05-24 240 个 / 本地 05-24 240 个」结论却是「有更新 +6」；「小羽眠不错 07-06 192 / 2026-07-06 192」「哈基咪 09-21 56 / 2025-09-21 56」同理 —— 两边最新发布日期一模一样，凭什么说更新。
+  ② **根因**：判新唯一依据是 `aweme_id ∈ (DouK.download_data ∪ 追更明细)`。但老作品的文件名是 DouK 老格式 `日期-昵称-描述`，**不带作品 ID**，DouK 记录里也没有它们。实测「yy」本地 240 条作品只有 **2 条**能按 ID 认出、「壳壳有米」188 条 **0 条**、「十一酱」214 条只有 **5 条** → 第一页 18 条自然被记成 16~18 条「新作品」。
+  ③ **改法**：`latest_helper` 的 `items` 多回一列 `descs`（`fetch_author_page` 里带 `desc`）；`newcheck.classify()` 新增 `desc_known` 回调，逐条 ① ID（含本地 works 的 `aid`）② 同日同文案（走 `WC.is_known()`，口径只有一份）③ 发布日晚于本地最新日 —— 三关都过不了才算新；同一天认不出的只进 `unclear_n` 并写进 `reason`，**不加进 +N**。
+  ④ **踩到的坑**：第一版写成 `WC.load_settings()`，而 `load_settings` 只在 `server.py` 里 → AttributeError 被外层 except 吞掉，`lib_idx` 直接变空，描述层静默失效（`by_desc` 全 0），症状和没改完全一样。日志里那句「读本地作品索引失败」必须留着。
+  ⑤ **验证**：`selftest_newcheck` 新增 `[1b]`（5 项，含 2026-11-26 事故回归）/ `[1c]`（1 项）/ `[7]` 扩到 4 项，共 **36 项**全过（另：`selftest_ui` 106 / `selftest_watch` 193 同轮全过）；真机「花有误」第一页 18 条 → `by_id 5 + by_desc 13 + unclear 0 = 18`，判「没更新」（离线复算与线上一致）；真接口跑 40 个号 → `new 14 / same 18 / fail 8`，**「抖音最新日期 == 本地最新日期却判 new」的条数 = 0**（修复前这批里就有），`by_desc` 合计 60 条。
+  ⑥ **取舍说明**：同一天里「作者又发了一条、但文案认不出」的情况现在判「没更新」——**故意偏保守**，误报会让人白跑一整轮检测，漏的由追更按 `is_known()` 补齐。
 
 - **2026-11-23 「新下载」把实况图帖的图吞了（用户报「作品呢？」）**
   ① **现象**：作者「我兔耳朵露出来了」11-23 那条作品，作者页 5 个文件都在，新下载里角标 **2**、灯箱 **1/2**，只有两段 3 秒动效 mp4，3 张静帧 jpeg 不见了。

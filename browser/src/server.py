@@ -3362,6 +3362,70 @@ def newcheck_worker(filters=None, limit=0):
                                   finished=time.strftime("%Y-%m-%d %H:%M:%S"))
 
 
+def _newcheck_scope(filters):
+    """只算「这批筛选命中多少个号」，不联网、不写缓存（2026-11-26 用户要求：
+    「选完标签的时候要预览一下，我需要知道现在选择的这些有多少账号」）。
+
+    判定和真跑检测**走同一套**（`_newcheck_filter_q` → `_attr_uids` → `_newcheck_targets`），
+    所以这里报的数字和真跑时的 `total` 一定对得上 —— 预览要是自己另算一遍，
+    迟早和检测跑出来的数字不一样，那比没有预览更糟。
+
+    另外每行单独算一次命中数（`rows`）：用户勾「状态=私密账号」+「标签=私密账号」时
+    以为是同一批人，实际是「状态 209 人 ∩ 标签 63 人 = 1 人」，不把这层摊开，
+    他只会觉得筛选坏了（2026-11-26 就是这么来的）。
+    """
+    load_data()
+    load_user_data()
+    f = filters if isinstance(filters, dict) else {}
+    q = _newcheck_filter_q(f)
+    accs = CACHE.get("accounts") or {}
+    lst = CACHE.get("list") or []
+    try:
+        ok = _attr_uids(q, accs, lst)
+    except Exception:
+        ok = None
+    items = _newcheck_targets(ok)
+    total = len(lst) if ok is None else len(ok)
+    # 每行单独命中（只算这一行，其它行不参与）
+    mm = f.get("match") if isinstance(f.get("match"), dict) else {}
+    rows = {}
+    for key in ("level", "status", "tag", "freq", "watch", "cover"):
+        v = f.get(key)
+        if not isinstance(v, (list, tuple)) or not v:
+            continue
+        one = {"match_" + key: [str(mm.get(key) or "or").lower()]}
+        # 值必须是**列表**：`_build_attr_tests` 里 `_one()` 取 `q[name][0]`，
+        # 传字符串会把第一个字当条件（2026-11-26 第一版就写成字符串，rows 全 0）
+        one[key] = [",".join(str(x) for x in v)]
+        try:
+            s = _attr_uids(one, accs, lst)
+            rows[key] = 0 if s is None else len(s)
+        except Exception:
+            rows[key] = 0
+    la = str(f.get("latest_after") or "").strip()
+    lb = str(f.get("latest_before") or "").strip()
+    if la or lb:
+        one = {}
+        if la:
+            one["latest_after"] = [la]
+        if lb:
+            one["latest_before"] = [lb]
+        try:
+            s = _attr_uids(one, accs, lst)
+            rows["latest"] = 0 if s is None else len(s)
+        except Exception:
+            rows["latest"] = 0
+    return {
+        "ok": True,
+        "total": total,                 # 命中多少个作者（含没有 SEC_UID 的）
+        "ready": len(items),            # 真正能查的（有 SEC_UID），= 真跑时的 total
+        "no_sec": max(0, total - len(items)),
+        "rows": rows,
+        "sample": [{"uid": uid, "nickname": nick} for (uid, sec, nick, st) in items[:8]],
+        "filters": q,
+    }
+
+
 def _newcheck_status():
     """面板要的全部东西：进度 + 四类计数 + 明细（有更新排最前）。"""
     _newcheck_ensure()
@@ -6720,6 +6784,20 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # 新作品检测：启动 / 停止 / 清空结果
+        # 新作品检测：**只算会命中多少号**（选完筛选立刻预览，不联网、不启动任务）
+        if path == "/api/new_check/scope":
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(length).decode("utf-8")
+                data = json.loads(body) if body else {}
+                fs = data.get("filters")
+                if not isinstance(fs, dict):
+                    fs = data if isinstance(data, dict) else {}
+                self._send_json(_newcheck_scope(fs))
+            except Exception as e:
+                self._send_json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 500)
+            return
+
         if path == "/api/new_check":
             try:
                 length = int(self.headers.get("Content-Length", 0))

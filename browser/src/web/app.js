@@ -6069,6 +6069,7 @@ const ncState = {
     data: null, filter: 'new', view: 'table', timer: 0, pulled: false,
     // 筛选：{level:[], status:[], tag:[], freq:[], watch:[], cover:[]}，match 每行 ＋/－
     filters: {}, match: {}, latest: '',
+    scopeReady: null,     // 当前筛选能检测几个号（范围预览算出来的，null = 还没算完）
 };
 try {
     const v = localStorage.getItem('ncView');
@@ -6116,7 +6117,7 @@ function ncRenderFilterRows() {
             '<label class="opt-chip"><input type="checkbox" data-nck="' + key + '" value="' +
             escapeHtml(v) + '"' + (sel.indexOf(v) >= 0 ? ' checked' : '') +
             ' onchange="ncOnCheck()"><span>' + escapeHtml(t) + '</span></label>').join('');
-        return '<div class="nc-frow">' +
+        return '<div class="nc-frow" data-ncrk="' + key + '">' +
             // 圆钮直接套 .export-match（那套 ＋/－ 配色是导出页的，别再写一份）
             '<span class="export-match"><button type="button" class="em-btn ' + mode + '" data-mode="' + mode + '"' +
                 ' title="' + (mode === 'not' ? '－ 排除：勾中的这些要去掉（点一下改回 ＋ 包含）'
@@ -6125,7 +6126,7 @@ function ncRenderFilterRows() {
             '<span class="nc-flabel">' + escapeHtml(label) + '</span>' +
             '<div class="nc-fvals">' + vals + '</div></div>';
     }).join('');
-    const latestSel = '<div class="nc-frow"><span class="nc-fdot"></span>' +
+    const latestSel = '<div class="nc-frow" data-ncrk="latest"><span class="nc-fdot"></span>' +
         '<span class="nc-flabel">最后下载</span><div class="nc-fvals">' +
         '<select id="ncLatestSel" class="batch-opt-select" onchange="ncOnLatestChange(this.value)">' +
         NC_LATEST_OPTS.map(([v, t]) => '<option value="' + v + '"' +
@@ -6202,6 +6203,103 @@ function ncUpdateScopeSum() {
         parts.push('最后下载=' + t);
     }
     el.textContent = parts.length ? parts.join(' · ') : '全部账号';
+    ncScopePreviewSoon();
+}
+
+// ===== 范围预览（2026-11-26 用户要求）=====
+// 「选完标签的时候要预览一下，我需要知道现在选择的这些有多少账号」。
+// 数字由后端算（`/api/new_check/scope`），判定和真跑检测同一套（`_newcheck_filter_q`
+// → `_attr_uids` → `_newcheck_targets`）—— 预览绝不能在前端另算一遍，否则迟早和
+// 真跑出来的 total 对不上。带 320ms 防抖 + 序号防乱序（连点几下只认最后一发）。
+let ncScopeTimer = 0;
+let ncScopeSeq = 0;
+
+function ncScopePreviewSoon() {
+    if (ncScopeTimer) clearTimeout(ncScopeTimer);
+    ncScopeTimer = setTimeout(ncScopePreview, 320);
+}
+
+async function ncScopePreview() {
+    ncScopeTimer = 0;
+    const box = document.getElementById('ncScopeCount');
+    if (!box) return;
+    const rng = ncLatestRange();
+    const filters = Object.assign({}, ncState.filters, {
+        match: ncState.match, latest_after: rng.after, latest_before: rng.before,
+    });
+    const seq = ++ncScopeSeq;
+    box.textContent = '统计中…';
+    box.classList.add('pending');
+    box.classList.remove('empty');
+    box.title = '';
+    try {
+        const r = await fetch('/api/new_check/scope', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filters: filters }),
+        }).then((x) => x.json());
+        if (seq !== ncScopeSeq) return;        // 又改了筛选，这一发已经过期
+        if (!r || r.ok === false) {
+            box.textContent = '数量算不出来';
+            box.classList.remove('pending');
+            box.title = (r && r.error) || '';
+            return;
+        }
+        ncRenderScope(r);
+    } catch (e) {
+        if (seq !== ncScopeSeq) return;
+        box.textContent = '数量算不出来（服务没响应？）';
+        box.classList.remove('pending');
+    }
+}
+
+// 每行末尾写「这一行单独命中 N 人」。用户 2026-11-26 的困惑是「勾了状态私密账号、
+// 又勾了标签私密账号，怎么会只剩 1 个号」—— 两处同名但不是同一批人（状态 209 人、
+// 标签 63 人、交集 1 人）。把这个数摆在每一行上，交集为什么变窄不用猜。
+function ncPaintRowHits(rows) {
+    document.querySelectorAll('#ncFilterRows .nc-frow[data-ncrk]').forEach((row) => {
+        const k = row.getAttribute('data-ncrk');
+        let el = row.querySelector('.nc-fhit');
+        const n = rows ? rows[k] : undefined;
+        if (n === undefined || n === null) {
+            if (el) el.parentNode.removeChild(el);
+            return;
+        }
+        if (!el) {
+            el = document.createElement('span');
+            el.className = 'nc-fhit';
+            row.appendChild(el);
+        }
+        el.textContent = n + ' 人';
+        el.title = '只看这一行（其它行不参与）：命中 ' + n + ' 个账号';
+    });
+}
+
+function ncRenderScope(r) {    const box = document.getElementById('ncScopeCount');
+    if (!box) return;
+    const ready = r.ready || 0;
+    box.classList.remove('pending');
+    box.classList.toggle('empty', ready === 0);
+    box.innerHTML = '将检测 <b>' + ready + '</b> 个账号'
+        + (r.no_sec ? '（另有 ' + r.no_sec + ' 个没有 SEC_UID，跳过）' : '');
+    // 每行单独命中：勾了「状态=私密账号」又勾「标签=私密账号」时，一眼看出这不是同一批人
+    const NAMES = { level: '等级', status: '状态', tag: '标签', freq: '频率',
+        watch: '追更', cover: '封面', latest: '最后下载' };
+    const rows = Object.keys(r.rows || {}).map((k) => (NAMES[k] || k) + ' ' + r.rows[k] + ' 人');
+    const tips = [];
+    if (rows.length) tips.push('各行单独命中：' + rows.join(' · '));
+    tips.push('行与行之间是「同时满足」；同一行里勾多个是「命中任一」；－ 行是排除');
+    if ((r.sample || []).length) {
+        tips.push('这一轮先查：' + r.sample.map((x) => x.nickname || x.uid).join('、')
+            + (ready > r.sample.length ? ' …' : ''));
+    }
+    box.title = tips.join('\n');
+    ncPaintRowHits(r.rows || {});
+    ncState.scopeReady = ready;
+    const runBtn = document.getElementById('ncRunBtn');
+    if (runBtn && !(ncState.data && ncState.data.running)) {
+        runBtn.disabled = ready === 0;
+        runBtn.title = ready === 0 ? '当前筛选没有可检测的账号（要有 SEC_UID）' : '';
+    }
 }
 
 function ncSetView(v) {
@@ -6350,7 +6448,11 @@ function ncMatch(r, f) {
 function ncRenderFilters(rows) {
     const box = document.getElementById('ncFilters');
     if (!box) return;
-    box.innerHTML = NC_FILTERS.map(([k, label, tip]) => {
+    // 这排数的是**上一次检测的结果**，不是这次筛选会命中多少（那个数在筛选行右侧的
+    // 「将检测 N 个账号」）。2026-11-26 用户把「全部 1」当成筛选预览，才报「怎么可能就一个账号」。
+    const cap = '<span class="nc-filters-cap" title="这里数的是上一次检测的结果；'
+        + '当前筛选会命中多少个账号，看上面筛选行右侧的「将检测 N 个账号」">上次结果</span>';
+    box.innerHTML = cap + NC_FILTERS.map(([k, label, tip]) => {
         const n = rows.filter((r) => ncMatch(r, k)).length;
         // 「没查到」一次都没有的时候不占位置（大多数跑完是 0，留着只会让人以为有东西）
         if (k === 'fail' && !n) return '';
@@ -6393,7 +6495,7 @@ function ncRender() {
         }
     }
     if (runBtn) {
-        runBtn.disabled = running;
+        runBtn.disabled = running || ncState.scopeReady === 0;
         runBtn.textContent = running ? '检测中…' : '开始检测';
     }
     if (stopBtn) stopBtn.classList.toggle('hidden', !running);

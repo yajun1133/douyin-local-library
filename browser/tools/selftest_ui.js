@@ -68,7 +68,7 @@ try {
         + ' altSortedGroups, authorCardHtml, authorRowHtml, wvRenderTable, uiFieldsSectionHtml,'
         + ' uiToggleField, uiSaveFields, wvRenderAccounts, queueState, renderQueue,'
         + ' ncState, ncRender, ncRenderFilterRows, ncUpdateScopeSum, ncLatestRange,'
-        + ' ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml,'
+        + ' ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml, ncRenderScope,'
         + ' watchBarHtml, WATCH_FREQS, ndMergeItem };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
@@ -365,7 +365,8 @@ console.log('\n[11] 新作品检测：四类分栏 + 横栏/卡片两种视图 +
 // 2026-11-18 用户要求：「扫完之后把作者列在下面并分好类：有更新/没作品/没更新，
 // 列成一个横栏可以让我点击切换类（类似追更那边的样式），也要横栏和卡片两种」。
 const ncEls = {};
-['ncBody', 'ncFilters', 'ncSub', 'ncRunBtn', 'ncStopBtn', 'ncViewBtns', 'ncFilterRows', 'ncScopeSum']
+['ncBody', 'ncFilters', 'ncSub', 'ncRunBtn', 'ncStopBtn', 'ncViewBtns', 'ncFilterRows', 'ncScopeSum',
+    'ncScopeCount']
     .forEach((id) => { ncEls[id] = el(); });
 const prevGet2 = sandbox.document.getElementById;
 sandbox.document.getElementById = (id) => ncEls[id] || prevGet2(id);
@@ -453,6 +454,21 @@ T.ncState.latest = 'old';
 const rgOld = T.ncLatestRange();
 chk('最后下载=30 天前 → before 有值、after 空', !!rgOld.before && !rgOld.after, rgOld);
 T.ncState.latest = '';
+// 范围预览（2026-11-26 用户：「选完标签要预览一下，我需要知道现在选择的这些有多少账号」）
+// 数字由后端算（/api/new_check/scope），这里只验前端把总数和「没有 SEC_UID 的」写出来。
+T.ncRenderScope({ ok: true, total: 5, ready: 3, no_sec: 2,
+    rows: { status: 209, tag: 63 }, sample: [{ uid: 'a', nickname: '甲' }], filters: {} });
+const ncCnt = ncEls.ncScopeCount.innerHTML || '';
+chk('范围预览：写「将检测 N 个账号」',
+    ncCnt.indexOf('将检测') >= 0 && ncCnt.indexOf('<b>3</b>') >= 0, ncCnt);
+chk('范围预览：没有 SEC_UID 的单独说明', ncCnt.indexOf('没有 SEC_UID') >= 0, ncCnt);
+chk('范围预览：tooltip 摊开每行单独命中（否则「勾两行只剩 1 个」说不清）',
+    (ncEls.ncScopeCount.title || '').indexOf('状态 209') >= 0
+    && (ncEls.ncScopeCount.title || '').indexOf('标签 63') >= 0, ncEls.ncScopeCount.title);
+chk('范围预览：算出来的数记进 ncState.scopeReady', T.ncState.scopeReady === 3, T.ncState.scopeReady);
+T.ncRenderScope({ ok: true, total: 0, ready: 0, no_sec: 0, rows: {}, sample: [], filters: {} });
+chk('范围预览：0 个 → 开始按钮锁住', ncEls.ncRunBtn.disabled === true, ncEls.ncRunBtn.disabled);
+T.ncState.scopeReady = null;
 sandbox.document.getElementById = prevGet2;
 
 console.log('\n[12] 作者详情页的追更横栏：间隔档位重排 + ⚡ 立即全扫');

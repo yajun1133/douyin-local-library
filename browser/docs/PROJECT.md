@@ -223,7 +223,7 @@ workKindOf(w)    // 按动图段数归类：1 段 → live_single，≥2 段 →
 | 接口 | 方法 | 参数 | 返回 |
 |---|---|---|---|
 | `/api/meta` | GET | — | `{total_authors, starred, tags:{标签:数量}, years:{年:作品数}}`（统计口径 = 叠加标注后的 CACHE） |
-| `/api/authors` | GET | `offset`(默认0) / `limit`(默认60) / `sort`(nickname\|uid\|work_count\|video_count\|image_count\|latest\|earliest\|level\|added) / `dir`(asc\|desc) / `q`(关键字) / `scope`(all\|nickname\|note\|signature\|works，缺省=all) / `tag` / `year` / `cat`(all\|starred) / `status`(单选，含 `__unset`=未设置、`正常`、`注销`、`禁言/封号`、`停更/偶更`、`卖号`、`不好看了`、`待修改`；旧值 `停更/偶尔更`、`停更` 会自动映射成 `停更/偶更`) / `level`(夯\|顶级\|一般\|拉\|__unset，旧值 `1级（次）`→一般、`2级（拉）`→拉 会自动映射) / `sec_uid`(has\|none) / `starred`(yes\|no) / `latest_after` / `latest_before`(YYYY-MM-DD) / `cover`(has\|none，可逗号多值如 `has,none`) / `match_level`、`match_tag`、`match_status`、`match_freq`、`match_cover`、`match_latest`（各自 `or`=包含 / `not`=排除，**缺省 or**；前端每行左边那个圆钮就是它）。语义（**2026-11-05 改版**）：**所有 `not` 行命中的作者直接剔除，剩下的人里（存在 `or` 行时）至少命中一个 `or` 行**；全是 `or` 就是纯并集，全是 `not` 就是「全部作品，去掉这几样」，一个都不勾 = 不筛。`tag` 额外支持 `__notag`（一个标签都没有）、`level`/`status`/`freq` 支持 `__unset`（未设置）。旧的 `and` 值仍兼容但按 `not` 处理；旧的全局 `match` 参数同理 | `{total, offset, items[]}`，items 不含 works，另带 `alias/starred/status/level/tags`(最多3个)/`cover`/`added_at` |
+| `/api/authors` | GET | `offset`(默认0) / `limit`(默认60) / `sort`(nickname\|uid\|work_count\|video_count\|image_count\|latest\|earliest\|level\|added) / `dir`(asc\|desc) / `q`(关键字) / `scope`(all\|nickname\|note\|signature\|works，缺省=all) / `tag` / `year` / `cat`(all\|starred) / `status`(单选，含 `__unset`=未设置、`正常`、`注销`、`禁言/封号`、`停更/偶更`、`卖号`、`不好看了`、`待修改`；旧值 `停更/偶尔更`、`停更` 会自动映射成 `停更/偶更`) / `level`(夯\|顶级\|一般\|拉\|__unset，旧值 `1级（次）`→一般、`2级（拉）`→拉 会自动映射) / `sec_uid`(has\|none) / `starred`(yes\|no) / `latest_after` / `latest_before`(YYYY-MM-DD) / `cover`(has\|none，可逗号多值如 `has,none`) / `watch`(yes\|no；停用的也算 yes) / `fix`(auto=自动分档（interval=0）\| 秒数如 `86400`，可逗号多值；只命中追更名单里的作者，2026-11-27 新增) / `match_level`、`match_tag`、`match_status`、`match_freq`、`match_cover`、`match_fix`、`match_latest`（各自 `or`=包含 / `not`=排除，**缺省 or**；前端每行左边那个圆钮就是它）。语义（**2026-11-05 改版**）：**所有 `not` 行命中的作者直接剔除，剩下的人里（存在 `or` 行时）至少命中一个 `or` 行**；全是 `or` 就是纯并集，全是 `not` 就是「全部作品，去掉这几样」，一个都不勾 = 不筛。`tag` 额外支持 `__notag`（一个标签都没有）、`level`/`status`/`freq` 支持 `__unset`（未设置）。旧的 `and` 值仍兼容但按 `not` 处理；旧的全局 `match` 参数同理 | `{total, offset, items[]}`，items 不含 works，另带 `alias/starred/status/level/tags`(最多3个)/`cover`/`added_at` |
 | `/api/search_works` | GET | `q` / `offset` / `limit` | 按作品 desc 搜索，返回**扁平化的作品列表** `{ok,total,items[{uid,nickname,alias,work_index,date,desc,poster_rel,poster_is_image,starred}]}`（前端「作品」范围搜索用，点进去定位到该作者这个作品） |
 | `/api/author` | GET | `uid` | 单个作者完整数据（含 works，已叠加标注，另带 `alt_info`：组内成员的 nickname/alias/douyin_id/work_count） |
 | `/api/alt_groups` | GET | — | **按组聚合的大小号文件夹**：`{total_groups, total_accounts, groups:[{key,name,custom,size,members[{uid,nickname,alias,cover,work_count,starred,status,main_uid,scanned}]}], names}`。并查集求连通分量，只返回成员 ≥2 的组 |
@@ -431,8 +431,16 @@ workKindOf(w)    // 按动图段数归类：1 段 → live_single，≥2 段 →
 
 #### 3.4 新下载的作者筛选（2026-11-04 c124）
 
-工具栏 `#ndFilterBtn` 展开 `#ndFilterPanel`，**5 行**：作者等级 / 标签 / 账号状态 / 更新频率 / 最后下载时间。
+工具栏 `#ndFilterBtn` 展开 `#ndFilterPanel`，**6 行**：作者等级 / 标签 / 账号状态 / 更新频率 / 追更（含定档子行）/ 最后下载时间。
 和「导出作者信息」是同一套语义，**每行行首一个圆钮**（`ndf-match`，蓝 ＋ = 包含 / 橙 － = 排除，2026-11-05 起），状态存 `ndFilter.matchMap`。
+
+- **「定档」是「追更」的子行**（2026-11-27 用户要求）：只在勾了「追更 = 追更中」且该行是 ＋ 时出现，
+  选项「自动定档」（按活跃度分档，`interval=0`）+ 各固定间隔（30 分钟 ~ 30 天，值 = 秒），可多选。
+  行藏起来时 `renderNdFilter()` 会清空 `ndFilter.fix`，`ndFilterParams()` 也只在可见时上送 ——
+  **不允许存在「界面上看不见、后台还在生效」的筛选条件**。
+- 定档在作者名上另有颜色：`watch_fixed` 为真 → `.nd-name.fixed`（淡蓝），否则 `.nd-name.watching`（淡红）。
+  `watch_fixed` 由 `/api/new_downloads` 和 `/api/watch/downloads` 两处都返回；前端
+  `renderNewDownloads()` 的 map 重建 group 时必须一起带上（漏了就是一片红，2026-11-27 踩过一次）。
 
 - **筛选在服务端做**（`/api/new_downloads` 复用导出的 `attr_tests` / `_attr_mode`），不是前端过滤。
   所以「左列表滚到底自动取下一页」取到的也全是筛完的结果，不会翻着翻着混进不该有的作者

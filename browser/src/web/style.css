@@ -4305,7 +4305,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c200';
+    content: 'v20261115c202';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -7837,3 +7837,22 @@ details > summary:focus-visible {
     font-size: 11px; color: #94a3b8; white-space: nowrap;
     font-variant-numeric: tabular-nums;
 }
+
+/* 新下载：定档作者的名字底色（2026-11-27 用户要求）——
+   原来所有追更中的名字都是淡红，定档（手动指定固定间隔）混在里面看不出来。
+   定档单独用淡蓝，和「追更」的红区分开；hover 时加深一档，但保持蓝色。
+   注意：`.hidden` 定义在 686 行，早于 `.ndf-row { display:flex }`（5631），
+   所以级联收起的那一行必须用 `.ndf-row.hidden` 才盖得住。 */
+.nd-list .nd-name.fixed {
+    padding: 1px 6px;
+    border-radius: 5px;
+    color: #1d6fd0;
+    background: rgba(59, 130, 246, .12);
+    box-shadow: inset 0 0 0 1px rgba(59, 130, 246, .2);
+}
+.nd-list .nd-head:hover .nd-name.fixed {
+    color: #fff;
+    background: #3b82f6;
+    box-shadow: none;
+}
+.ndf-row.hidden { display: none !important; }

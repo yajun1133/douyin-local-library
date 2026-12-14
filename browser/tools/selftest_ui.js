@@ -191,6 +191,14 @@ const G = { uid: 'u3', nickname: 'ND作者', watch: true, watch_enabled: true,
 let nd = T.ndAuthorHead(G, 0);
 chk('表头有等级/频率/状态/标签', /mini-tag/.test(nd) && nd.indexOf('美食') >= 0, '');
 chk('表头有每组数量', /nd-cnt/.test(nd), '');
+// 定档的名字底色必须和「追更」分开（2026-11-27 用户要求：定档淡蓝、追更红）。
+// 两个字段都要从 /api/new_downloads 一路带到表头，漏一个就又变回一片红。
+const ndFix = T.ndAuthorHead({ ...G, watch: true, watch_fixed: true }, 0);
+chk('定档作者：名字用 fixed 类（淡蓝）', ndFix.indexOf('nd-name fixed') >= 0, ndFix.slice(0, 160));
+chk('定档作者：不再套 watching 红底', ndFix.indexOf('nd-name watching') < 0, '');
+chk('定档作者：悬停说明写明「定档追更」', ndFix.indexOf('定档追更') >= 0, '');
+chk('普通追更作者：仍是 watching', T.ndAuthorHead({ ...G, watch_fixed: false }, 0)
+    .indexOf('nd-name watching') >= 0, '');
 let cardN = T.ndCard(G.items[0], 'ND作者', 0, 0);
 chk('卡片有发布时间', /nd-time/.test(cardN), '');
 T.uiFields.newdl.tags = false;

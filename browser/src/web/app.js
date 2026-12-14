@@ -9184,14 +9184,34 @@ const newDlState = { range: 'today', data: null, loading: false, loadingMore: fa
 // 筛选放在服务端做（/api/new_downloads 复用 /api/authors 的判定函数 _build_attr_tests），
 // 所以翻页取到的也都是「筛完之后」的结果，不会翻着翻着冒出没勾的作者。
 const ndFilter = {
-    level: [], tag: [], status: [], freq: [], watch: [], latest: '',
-    matchMap: { level: 'or', tag: 'or', status: 'or', freq: 'or', watch: 'or', latest: 'or' },
+    level: [], tag: [], status: [], freq: [], watch: [], fix: [], latest: '',
+    matchMap: { level: 'or', tag: 'or', status: 'or', freq: 'or', watch: 'or',
+        fix: 'or', latest: 'or' },
 };
 
 function ndFilterActive() {
     const f = ndFilter;
     return !!(f.level.length || f.tag.length || f.status.length || f.freq.length
-        || f.watch.length || f.latest);
+        || f.watch.length || f.fix.length || f.latest);
+}
+
+// 「定档」子筛选可见吗？只在「追更 = 追更中」时出现（2026-11-27 用户要求）：
+// 定档是追更名单里的一种节奏，不追更的人没有档可谈；而且「排除追更中」时它更是反的。
+// 看不见的条件绝不能还在后台生效 —— 隐藏时由 renderNdFilter() 清空 fix。
+function ndFixVisible() {
+    if (ndFilter.matchMap.watch === 'not') return false;
+    return ndFilter.watch.indexOf('yes') >= 0;
+}
+
+// 定档的候选项：自动（跟随活跃度分档）+ 手动指定的固定间隔。
+// 值用秒（和 watch.json 的 interval 同单位），'auto' 代表 interval=0。
+// 文案直接复用作者详情页的 WATCH_FREQS，两处对同一件事只有一套叫法。
+function ndFixOptions() {
+    const out = [['auto', '自动定档']];
+    WATCH_FREQS.forEach(function (f) {
+        if (f[0] > 0) out.push([String(f[0]), f[1]]);
+    });
+    return out;
 }
 
 function updateNdFilterDot() {
@@ -9229,6 +9249,14 @@ function renderNdFilter() {
         .map((v) => ck('ndFreq', v, ndFilter.freq, v === '__unset' ? '未设置' : v)).join(''));
     box('ndWatchOpts', [['yes', '追更中'], ['no', '不追更']]
         .map(([v, t]) => ck('ndWatch', v, ndFilter.watch, t)).join(''));
+
+    // 定档：跟在「追更」后面级联出现（追更中才谈得上定档），可多选。
+    // 2026-11-27 用户口径：和「是否追更」同一套交互 —— 选了「追更中」才展开这一行。
+    const fixRow = document.getElementById('ndFixRow');
+    if (!ndFixVisible()) ndFilter.fix = [];        // 行藏起来就不能还有条件在生效
+    if (fixRow) fixRow.classList.toggle('hidden', !ndFixVisible());
+    box('ndFixOpts', ndFixOptions()
+        .map(([v, t]) => ck('ndFix', v, ndFilter.fix, t)).join(''));
     box('ndLatestOpts', EXPORT_LATEST_LIST.filter(([v]) => v !== 'custom')
         .map(([v, label]) => '<label><input type="radio" name="ndLatest" value="' + v + '" ' +
             (v === (ndFilter.latest || '') ? 'checked' : '') + ' onchange="ndFilterChange()"> ' +
@@ -9252,13 +9280,18 @@ function renderNdFilter() {
 function ndFilterChange() {
     const pick = (name) => Array.from(
         document.querySelectorAll('#ndFilterPanel input[name="' + name + '"]:checked')).map((i) => i.value);
+    const fixWasVisible = ndFixVisible();
     ndFilter.level = pick('ndLevel');
     ndFilter.tag = pick('ndTag');
     ndFilter.status = pick('ndStatus');
     ndFilter.freq = pick('ndFreq');
     ndFilter.watch = pick('ndWatch');
+    ndFilter.fix = pick('ndFix');
     const ll = document.querySelector('#ndFilterPanel input[name="ndLatest"]:checked');
     ndFilter.latest = ll ? ll.value : '';
+    // 「追更」刚勾上/刚去掉 = 定档那一行要出现/收起，重画一次面板；
+    // 只改别的行时不重建，免得连续勾选时面板闪。
+    if (fixWasVisible !== ndFixVisible()) renderNdFilter();
     updateNdFilterDot();
     refreshNewDownloads(true);
 }
@@ -9271,9 +9304,10 @@ function ndToggleMatch(key) {
 
 function ndResetFilter() {
     ndFilter.level = []; ndFilter.tag = []; ndFilter.status = []; ndFilter.freq = [];
-    ndFilter.watch = [];
+    ndFilter.watch = []; ndFilter.fix = [];
     ndFilter.latest = '';
-    ndFilter.matchMap = { level: 'or', tag: 'or', status: 'or', freq: 'or', watch: 'or', latest: 'or' };
+    ndFilter.matchMap = { level: 'or', tag: 'or', status: 'or', freq: 'or', watch: 'or',
+        fix: 'or', latest: 'or' };
     renderNdFilter();
     refreshNewDownloads(true);
 }
@@ -9287,6 +9321,9 @@ function ndFilterParams() {
     if (ndFilter.freq.length) p.set('freq', ndFilter.freq.join(','));
     // 追更：只勾「追更中」或只勾「不追更」才筛；两个都勾（= 全部）不传
     if (ndFilter.watch.length === 1) p.set('watch', ndFilter.watch[0]);
+    // 定档：auto = 自动分档（interval=0），其余是手动指定的固定间隔（秒）。
+    // 有没有条件由面板的可见性决定（见 ndFixVisible）：藏起来的行不会留下隐形筛选。
+    if (ndFixVisible() && ndFilter.fix.length) p.set('fix', ndFilter.fix.join(','));
     Object.keys(ndFilter.matchMap || {}).forEach((k) => {
         if (ndFilter.matchMap[k] === 'not') p.set('match_' + k, 'not');
     });
@@ -9655,10 +9692,13 @@ function ndAuthorHead(g, gi) {
     // 追更中的作者：名字换底色（2026-11-10 用户要求）。
     // 以前这里有个 6px 的小红点，用户说「每个作者旁边都有一个红点，很干扰，把它去掉」——
     // 那个点是给「有内容」做的装饰，没有信息量；真正要看的是「这位在不在追更名单里」。
-    const nameCls = g.watch ? 'nd-name watching' : 'nd-name';
-    const nameTip = g.watch
-        ? escapeHtml((g.nickname || g.uid) + ' · 正在追更')
-        : escapeHtml(g.nickname || g.uid);
+    // 定档单独一档颜色（2026-11-27 用户要求淡蓝）：定档 = 自己指定了固定间隔，
+    // 和「按活跃度自动分档的追更」不是一件事，混成同一个红底就分不出来。
+    const nameCls = g.watch_fixed ? 'nd-name fixed' : (g.watch ? 'nd-name watching' : 'nd-name');
+    const why = g.watch_fixed
+        ? (g.watch_enabled === false ? ' · 定档（已停用）' : ' · 定档追更')
+        : (g.watch ? (g.watch_enabled === false ? ' · 追更已停用' : ' · 正在追更') : '');
+    const nameTip = escapeHtml((g.nickname || g.uid) + why);
     return `<div class="nd-head" onclick="ndOpenAuthor(${gi})" title="点击进入这位作者的详情页">
         <span class="${nameCls}" title="${nameTip}">${escapeHtml(g.nickname || g.uid)}</span>
         <span class="nd-chips">${chips.join('')}</span>
@@ -10155,8 +10195,10 @@ function renderNewDownloads(opts) {
         const items = (g.items || []).slice().sort((a, b) =>
             String(b.date || '').localeCompare(String(a.date || '')) || (b.mtime || 0) - (a.mtime || 0));
         // watch：这位作者在不在追更名单里（服务端按 watch.json 的 uid 算）。
-        // 这里 map 会重建对象，漏一个字段前端就永远拿不到 —— 2026-11-10 就漏了这个。
+        // 这里 map 会重建对象，漏一个字段前端就永远拿不到 —— 2026-11-10 就漏了这个；
+        // 2026-11-27 加定档底色时又差点漏掉 watch_fixed，名字仍会一律显示红色。
         return { uid: g.uid, nickname: g.nickname, count: g.count, items, watch: !!g.watch,
+                 watch_fixed: !!g.watch_fixed, watch_enabled: g.watch_enabled !== false,
                  level: g.level || '', freq: g.freq || '', status: g.status || '', tags: g.tags || [] };
     });
     const total = groups.reduce((n, g) => n + g.items.length, 0);

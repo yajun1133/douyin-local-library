@@ -368,6 +368,7 @@ def _build_attr_tests(q):
     q_tag = _one("tag").strip()
     q_cover = _one("cover").strip()
     q_watch = _one("watch").strip().lower()      # yes | no | ""（2026-11-09 新增）
+    q_fix = _one("fix").strip()                  # auto | 秒，逗号分隔（2026-11-27 新增）
     q_latest_after = _one("latest_after").strip()
     q_latest_before = _one("latest_before").strip()
     q_match = _one("match").strip().lower()
@@ -389,6 +390,8 @@ def _build_attr_tests(q):
     freq_set = {s.strip() for s in q_freq.split(",") if s.strip()} if q_freq else set()
     tag_set = {s.strip() for s in q_tag.split(",") if s.strip()} if q_tag else set()
     cover_set = {s.strip().lower() for s in q_cover.split(",") if s.strip()} if q_cover else set()
+    # 定档：auto = 自动（interval=0，按活跃度分档）；其余是手动指定的固定间隔（秒）
+    fix_set = {s.strip() for s in q_fix.split(",") if s.strip()} if q_fix else set()
     # 设置里勾了「不能设置更新频率」的状态（注销/禁言封号/卖号…）：这类账号不参与频率筛选
     try:
         freq_locked_status = {str(x).strip()
@@ -444,16 +447,44 @@ def _build_attr_tests(q):
                 return False
             return True
         tests.append(("latest", _t_latest))
-    if q_watch in ("yes", "no"):
+    if q_watch in ("yes", "no") or fix_set:
         # 「是不是追更名单里的」：名单以 data/watch.json 为准，按 uid 认人。
         # 不做 ＋/－ 双开关 —— 布尔只有两面，前端给「不限 / 是 / 不是」三选就够。
+        # 定档同源（2026-11-27）：「自动定档」= 名单里 interval=0（按活跃度分档），
+        # 其余值是手动指定的固定间隔（秒，和前端 WATCH_FREQS 同一套）。不在名单里的一律不命中。
         try:
-            _wset = {str(x.get("uid") or "") for x in (WC.load_watch().get("authors") or [])}
+            _wa = WC.load_watch().get("authors") or []
         except Exception:
-            _wset = set()
-        def _t_watch(item, a, _s=_wset, _want=q_watch):
-            return (str(item.get("uid") or "") in _s) == (_want == "yes")
-        tests.append(("watch", _t_watch))
+            _wa = []
+        _wset = {str(x.get("uid") or "") for x in _wa}
+        _wiv = {}
+        for _x in _wa:
+            try:
+                _wiv[str(_x.get("uid") or "")] = float(_x.get("interval") or 0)
+            except (TypeError, ValueError):
+                _wiv[str(_x.get("uid") or "")] = 0.0
+        if q_watch in ("yes", "no"):
+            def _t_watch(item, a, _s=_wset, _want=q_watch):
+                return (str(item.get("uid") or "") in _s) == (_want == "yes")
+            tests.append(("watch", _t_watch))
+        if fix_set:
+            def _t_fix(item, a, _s=fix_set, _iv=_wiv):
+                uid = str(item.get("uid") or "")
+                if uid not in _iv:
+                    return False
+                sec = _iv[uid]
+                if "auto" in _s and sec <= 0:
+                    return True
+                for v in _s:
+                    if v == "auto":
+                        continue
+                    try:
+                        if int(sec) == int(float(v)):
+                            return True
+                    except (TypeError, ValueError):
+                        continue
+                return False
+            tests.append(("fix", _t_fix))
 
     return [(k, fn, _attr_mode(k)) for k, fn in tests]
 
@@ -4095,6 +4126,23 @@ def _watch_downloads(since=0):
     accs = CACHE.get("accounts") or {}
     recs = [r for r in WC.load_downloads() if int(r.get("ts") or 0) >= int(since or 0)]
 
+    # 这批人本来就都在追更名单里，但「定档 / 自动分档」和「启用 / 停用」还得给前端，
+    # 否则名字底色和「新下载」页对不上（2026-11-27 定档改淡蓝时一并补上）。
+    try:
+        _wa = WC.load_watch().get("authors") or []
+        _wiv = {}
+        _woff = set()
+        for _x in _wa:
+            _u = str(_x.get("uid") or "")
+            try:
+                _wiv[_u] = float(_x.get("interval") or 0)
+            except (TypeError, ValueError):
+                _wiv[_u] = 0.0
+            if not _x.get("enabled", True):
+                _woff.add(_u)
+    except Exception:
+        _wiv, _woff = {}, set()
+
     groups, order = {}, []
     for r in recs:
         uid = str(r.get("uid") or "")
@@ -4108,6 +4156,10 @@ def _watch_downloads(since=0):
                 nick = uid
             g = groups[uid] = {
                 "uid": uid, "nickname": nick, "items": [],
+                # 和 /api/new_downloads 同名字段：名字底色靠它们（定档淡蓝 / 追更红）
+                "watch": True,
+                "watch_enabled": uid not in _woff,
+                "watch_fixed": float(_wiv.get(uid) or 0) > 0,
                 "level": str(acc.get("level") or "").strip(),
                 "freq": str(acc.get("update_freq") or "").strip(),
                 "status": str(acc.get("status") or "").strip(),

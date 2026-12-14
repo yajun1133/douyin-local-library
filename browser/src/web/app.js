@@ -91,9 +91,11 @@ const state = {
     // latestFrom / latestTo：自定义区间的起止日期（YYYY-MM-DD，可只填一端）
     // matchMap：每行左侧的圆钮 —— or=＋包含（默认）/ not=－排除（2026-11-05 用户口径）
     filters: {
-        sec_uid: '', starred: '', watch: '', latest: '', latestFrom: '', latestTo: '',
+        sec_uid: '', starred: '', watch: [], fix: [], latest: '', latestFrom: '', latestTo: '',
         level: [], tag: [], cover: [], status: [], freq: [],
-        matchMap: { level: 'or', tag: 'or', cover: 'or', status: 'or', freq: 'or', latest: 'or' },
+        // 2026-11-27：追更改成多选（追更中 / 不追更），并新增「定档」子行，与其它三处筛选一致
+        matchMap: { level: 'or', tag: 'or', cover: 'or', status: 'or', freq: 'or',
+            watch: 'or', fix: 'or', latest: 'or' },
     },
     searchQuery: '',
     searchScope: '',     // 搜索范围：''(全部) | nickname | note | signature | works
@@ -324,14 +326,11 @@ async function loadAuthors(reset) {
     const tagAll = state.filters.tag || [];
     if (tagAll.length) params.set('tag', tagAll.join(','));
     // 每行自己的圆钮：match_x=not 表示这一行是「排除」；不传 = 包含（默认）
-    ['level', 'tag', 'status', 'freq', 'cover', 'latest'].forEach((k) => {
-        if (mm[k] === 'not') params.set('match_' + k, 'not');
-    });
+    // 追更 / 定档 / match_x 由公共筛选核心统一编码（afPutParams），四处同一份
+    afPutParams(params, state.filters, mm);
     // 筛选面板：sec_uid 有/无、星标 是/否、封面（多选）
     if (state.filters.sec_uid) params.set('sec_uid', state.filters.sec_uid);
     if (state.filters.starred) params.set('starred', state.filters.starred);
-    // 追更：yes / no（名单以 data/watch.json 为准，后端按 uid 判定）
-    if (state.filters.watch) params.set('watch', state.filters.watch);
     const covers = state.filters.cover || [];
     if (covers.length) params.set('cover', covers.join(','));
     // 最后更新时间：预设区间（最近 N 天）或自定义起止日期
@@ -1809,6 +1808,160 @@ const WATCH_FREQS = [
     [1296000, '15 天'],
     [2592000, '30 天'],
 ];
+
+// ===== 「定档」筛选：全部作者 / 导出作者信息 / 新下载 / 新作品检测 四处共用 =====
+// 2026-11-27 用户要求「这几处筛选统一成同一种」。所以选项值、可见性、文案只在这里写一份：
+//   定档 = 追更名单里手动指定了固定间隔（watch.json 的 interval > 0）
+//   自动 = 名单里 interval = 0（按活跃度自动分档：沸/热/温/凉/寒/冻）
+// 值用秒（和 interval 同单位），'auto' 代表 0。
+function watchFixOptions() {
+    const out = [['auto', '自动定档']];
+    WATCH_FREQS.forEach(function (f) {
+        if (f[0] > 0) out.push([String(f[0]), f[1]]);
+    });
+    return out;
+}
+
+// 「定档」是「追更」的子行：只在勾了「追更中」且这一行是 ＋（包含）时才有意义。
+// 追更都排除了，还谈「他的定档是哪一档」是矛盾的；藏起来的条件必须一起清掉，
+// 否则界面上看不见、后台还在筛人（四处都按这一条走）。
+// 秒 / auto → 人话（四处筛选面板的「筛选结果」那句话都用这一份）
+function watchFixText(v) {
+    if (String(v) === 'auto') return '自动定档';
+    const hit = WATCH_FREQS.filter(function (f) { return String(f[0]) === String(v); })[0];
+    return hit ? hit[1] : String(v);
+}
+
+// ===== 作者属性筛选：唯一实现（2026-11-27）=====
+// 用它的四处：全部作者 / 导出作者信息 / 新下载 / 新作品检测（批量获取资料）。
+// 以前这四处的行定义、候选值、级联、人话、参数各写一份 —— 2026-11-27 加「定档」时
+// 就是新下载改完、另外三处还是旧的。所以收敛到这一块：
+//   afOptions    一行的候选值（等级/标签/状态/频率/追更/定档/封面）
+//   afVisible    定档跟随追更（唯一有级联关系的一行）
+//   afValueText  值 → 人话
+//   afRowText    一行 → 「等级：夯、顶级」
+//   afSentence   整句 → { text, inc, exc }
+//   afPutParams  写进查询串（/api/authors、/api/new_downloads 共用）
+//   afOptsHtml   一行选项的 checkbox HTML
+// 外壳（行的 class、圆钮位置、面板尺寸）仍由各页自己决定：视觉不同，口径必须相同。
+const AF_ROW_LABEL = {
+    level: '作者等级', tag: '标签', status: '账号状态',
+    freq: '更新频率', watch: '追更', fix: '定档', cover: '封面',
+};
+// 各页显示短标签的（新作品检测那栏窄）用这份
+const AF_ROW_SHORT = {
+    level: '等级', tag: '标签', status: '状态',
+    freq: '频率', watch: '追更', fix: '定档', cover: '封面',
+};
+const AF_ROW_ORDER = ['level', 'tag', 'status', 'freq', 'watch', 'fix', 'cover'];
+
+function afOptions(key) {
+    if (key === 'level') {
+        return [['__unset', '未设置'], ['夯', '夯'], ['顶级', '顶级'], ['一般', '一般'], ['拉', '拉']];
+    }
+    if (key === 'status') {
+        return [['__unset', '未设置']].concat(EXPORT_STATUS_LIST.map((s) => [s, s]));
+    }
+    if (key === 'freq') {
+        return [['__unset', '未设置'], ['day', 'day'], ['3天', '3天'], ['周', '周'], ['月', '月']];
+    }
+    if (key === 'cover') return [['has', '有封面'], ['none', '无封面']];
+    if (key === 'watch') return [['yes', '追更中'], ['no', '不追更']];
+    if (key === 'fix') return watchFixOptions();
+    if (key === 'tag') {
+        const tags = Object.keys((state.meta && state.meta.tags) || {}).sort();
+        return [['__notag', '没有标签']].concat(tags.map((t) => [t, t]));
+    }
+    return [];
+}
+
+// 只有「定档」依赖别的行：追更没勾「追更中」，或追更这一行是 －，都不该出现。
+function afVisible(key, filters, matchMap) {
+    if (key === 'fix') return watchFixVisible((filters || {}).watch, (matchMap || {}).watch);
+    return true;
+}
+
+function afValueText(key, v) {
+    if (v === '__unset') return '未设置';
+    if (v === '__notag') return '没有标签';
+    if (key === 'fix') return watchFixText(v);
+    if (key === 'cover') return v === 'has' ? '有封面' : '无封面';
+    if (key === 'watch') return v === 'yes' ? '追更中' : '不追更';
+    return v;
+}
+
+function afRowText(key, sel) {
+    const arr = sel || [];
+    if (!arr.length) return '';
+    const vals = arr.map((v) => afValueText(key, v)).join('、');
+    if (key === 'level') return '等级：' + vals;
+    if (key === 'status') return '状态：' + vals;
+    if (key === 'tag') return vals + '标签';
+    if (key === 'freq') return '频率：' + vals;
+    if (key === 'watch') return '追更：' + vals;
+    if (key === 'fix') return '定档：' + vals;
+    if (key === 'cover') return '封面：' + vals;
+    return vals;
+}
+
+// 整句：＋ 行用「 且 」连，－ 行挂到「，去掉 …」。text 为空时调用方自己给「全部」话术。
+function afSentence(filters, matchMap) {
+    const f = filters || {};
+    const inc = [];
+    const exc = [];
+    AF_ROW_ORDER.forEach((key) => {
+        if (!afVisible(key, f, matchMap)) return;
+        const t = afRowText(key, f[key]);
+        if (!t) return;
+        ((matchMap || {})[key] === 'not' ? exc : inc).push(t);
+    });
+    const text = inc.length ? inc.join(' 且 ') : '';
+    return { text: text + (exc.length ? (text ? '，去掉 ' : '去掉 ') + exc.join('、') : ''), inc, exc };
+}
+
+// 写进查询串：watch 只认单值；fix 跟可见性；match_x=not 表示这一行排除。
+function afPutParams(params, filters, matchMap) {
+    const f = filters || {};
+    const w = f.watch || [];
+    if (w.length === 1) params.set('watch', w[0]);
+    if (afVisible('fix', f, matchMap) && (f.fix || []).length) {
+        params.set('fix', f.fix.join(','));
+    }
+    AF_ROW_ORDER.forEach((key) => {
+        if ((matchMap || {})[key] === 'not') params.set('match_' + key, 'not');
+    });
+    // 「最后下载」不在 AF_ROW_ORDER 里（各页的取值方式不同），但它的圆钮同样要传
+    if ((matchMap || {}).latest === 'not') params.set('match_latest', 'not');
+}
+
+// 一行选项的 checkbox HTML。cfg：name / cls(label 的 class) / checked(v) / onChange(内联函数名)
+// / dataKey（加了就输出 data-<key>="<行名>"，新作品检测靠它收集）/ optWrap（true = 文字包 <span>）
+function afOptsHtml(key, cfg) {
+    const c = cfg || {};
+    const cls = c.cls ? ' class="' + c.cls + '"' : '';
+    return afOptions(key).map(([v, t]) => {
+        const on = c.checked ? !!c.checked(v) : false;
+        return '<label' + cls + '><input type="checkbox"'
+            + (c.name ? ' name="' + c.name + '"' : '')
+            + (c.dataKey ? ' data-' + c.dataKey + '="' + key + '"' : '')
+            + ' value="' + escapeHtml(v) + '"' + (on ? ' checked' : '')
+            + (c.onChange ? ' onchange="' + c.onChange + '"' : '') + '>'
+            + (c.optWrap ? '<span>' + escapeHtml(t) + '</span>' : ' ' + escapeHtml(t))
+            + '</label>';
+    }).join('');
+}
+
+function watchFixVisible(watchArr, watchMode) {
+    if (watchMode === 'not') return false;
+    return (watchArr || []).indexOf('yes') >= 0;
+}
+
+// 秒 / auto → 人话（筛选结果那句话里用）
+function watchFixText(v) {
+    if (v === 'auto') return '自动定档';
+    const hit = WATCH_FREQS.filter(function (f) { return String(f[0]) === String(v); })[0];
+    return hit ? hit[1] : String(v);
+}
 
 function watchNextText(a) {
     if (!a.watching) return '';
@@ -4932,7 +5085,6 @@ function syncFilterPanelFromState() {
     };
     set('fSec', f.sec_uid || '');
     set('fStar', f.starred || '');
-    set('fWatch', f.watch || '');
     set('fLatest', f.latest || '');
     setMulti('fLevel', f.level);
     renderFilterTags();          // 标签选项是动态的，先建出来再勾
@@ -4940,6 +5092,9 @@ function syncFilterPanelFromState() {
     setMulti('fCover', f.cover);
     setMulti('fStatus', f.status);
     setMulti('fFreq', f.freq);
+    // 追更 / 定档（多选）：定档行先按追更状态决定显示，再把值勾回去
+    setMulti('fWatch', f.watch);
+    renderAuthorFixOpts(f.fix);
     // 自定义日期输入框
     document.getElementById('latestFrom').value = f.latestFrom || '';
     document.getElementById('latestTo').value = f.latestTo || '';
@@ -4948,14 +5103,33 @@ function syncFilterPanelFromState() {
     renderAuthorMatch();
 }
 
+// 定档行（全部作者）：选项 + 显隐 + 勾选状态。
+// 和「新下载」同一条规则 —— 只在追更勾了「追更中」且该行是 ＋ 时出现，
+// 藏起来时把 state.filters.fix 一起清空（不允许隐形条件）。
+function renderAuthorFixOpts(sel) {
+    const row = document.getElementById('authorFixRow');
+    const box = document.getElementById('authorFixOpts');
+    if (!row || !box) return;
+    const f = state.filters || {};
+    const visible = watchFixVisible(f.watch, (f.matchMap || {}).watch);
+    row.classList.toggle('hidden', !visible);
+    if (!visible) f.fix = [];
+    const picked = visible ? (sel || f.fix || []) : [];
+    box.innerHTML = afOptsHtml('fix', {
+        name: 'fFix',
+        checked: (v) => picked.indexOf(v) >= 0,
+    });
+    renderAuthorMatch();
+}
+
 // 从面板当前勾选读出一份 filters（不关闭面板）
 function readFilterPanel() {
     const f = {
-        sec_uid: '', starred: '', watch: '', latest: '', latestFrom: '', latestTo: '',
+        sec_uid: '', starred: '', watch: [], fix: [], latest: '', latestFrom: '', latestTo: '',
         level: [], tag: [], cover: [], status: [], freq: [],
         // 圆钮状态不是从勾选框读的，沿用当前这份（点圆钮时 already 改过了）
-        matchMap: Object.assign({ level: 'or', tag: 'or', cover: 'or', status: 'or', freq: 'or', latest: 'or' },
-            (state.filters || {}).matchMap || {}),
+        matchMap: Object.assign({ level: 'or', tag: 'or', cover: 'or', status: 'or', freq: 'or',
+            watch: 'or', fix: 'or', latest: 'or' }, (state.filters || {}).matchMap || {}),
     };
     const val = (name) => {
         let r = '';
@@ -4970,7 +5144,10 @@ function readFilterPanel() {
     };
     f.sec_uid = val('fSec');
     f.starred = val('fStar');
-    f.watch = val('fWatch');
+    f.watch = valMulti('fWatch');
+    f.fix = valMulti('fFix');
+    // 定档行被藏起来时不许留值（vis 已经清过 state，这里再兜一次，防止旧 DOM 上还有勾）
+    if (!watchFixVisible(f.watch, f.matchMap.watch)) f.fix = [];
     f.latest = val('fLatest');
     f.level = valMulti('fLevel');
     f.tag = valMulti('fTag');
@@ -5030,15 +5207,15 @@ function renderAuthorMatch() {
     });
 }
 
-// 标签行：选项是用户自定义的，得动态生成（和导出页同一套：没有标签 / 每个标签一项）
+// 标签行：选项是用户自定义的，得动态生成（候选值走公共筛选核心 afOptions('tag')）
 function renderFilterTags() {
     const box = document.getElementById('filterTagOpts');
     if (!box) return;
-    const tags = Object.keys((state.meta && state.meta.tags) || {}).sort();
     const sel = (state.filters && state.filters.tag) || [];
-    box.innerHTML = [['__notag', '没有标签']].concat(tags.map((t) => [t, t]))
-        .map(([v, t]) => '<label><input type="checkbox" name="fTag" value="' + escapeHtml(v) + '"'
-            + (sel.indexOf(v) >= 0 ? ' checked' : '') + '> ' + escapeHtml(t) + '</label>').join('');
+    box.innerHTML = afOptsHtml('tag', {
+        name: 'fTag',
+        checked: (v) => sel.indexOf(v) >= 0,
+    });
 }
 
 function toggleAuthorMatch(key) {
@@ -5046,6 +5223,8 @@ function toggleAuthorMatch(key) {
     if (!cur.matchMap) cur.matchMap = {};
     cur.matchMap[key] = (cur.matchMap[key] === 'not') ? 'or' : 'not';
     state.filters = cur;
+    // 点的是「追更」那颗圆钮：切成 － 时定档行要跟着收起（和勾选路线同一套规则）
+    if (key === 'watch') syncAuthorFixRow();
     renderAuthorMatch();
     updateFilterDot();
     refreshAuthorSentence();
@@ -5075,18 +5254,11 @@ const AUTHOR_LATEST_TEXT = {
 function authorSentence() {
     const f = state.filters || {};
     const mm = f.matchMap || {};
-    const inc = [], exc = [];
+    // 等级 / 标签 / 状态 / 频率 / 追更 / 定档 / 封面：四页同一份文案（afSentence）
+    const base = afSentence(f, mm);
+    const inc = base.inc.slice();
+    const exc = base.exc.slice();
     const add = (key, text) => { if (text) (mm[key] === 'not' ? exc : inc).push(text); };
-    const lv = (f.level || []).map((v) => (v === '__unset' ? '未设置' : v));
-    add('level', lv.length ? '等级：' + lv.join('、') : '');
-    const tg = (f.tag || []).map((v) => (v === '__notag' ? '没有标签' : v));
-    add('tag', tg.length ? '标签：' + tg.join('、') : '');
-    const st = (f.status || []).map((v) => (v === '__unset' ? '未设置' : v));
-    add('status', st.length ? '状态：' + st.join('、') : '');
-    const fr = (f.freq || []).map((v) => (v === '__unset' ? '未设置' : v));
-    add('freq', fr.length ? '频率：' + fr.join('、') : '');
-    const cv = (f.cover || []).map((v) => (v === 'has' ? '有封面' : '无封面'));
-    add('cover', cv.length ? cv.join('、') : '');
     if (f.latest === 'custom') {
         if (f.latestFrom || f.latestTo) {
             add('latest', '最后下载：' + (f.latestFrom || '不限') + ' 至 ' + (f.latestTo || '不限'));
@@ -5099,9 +5271,6 @@ function authorSentence() {
     if (f.sec_uid === 'none') inc.push('没有 SEC_UID');
     if (f.starred === 'yes') inc.push('已星标');
     if (f.starred === 'no') inc.push('未星标');
-    // 追更：布尔三选，和星标一样直接并进包含段
-    if (f.watch === 'yes') inc.push('追更中');
-    if (f.watch === 'no') inc.push('不在追更');
 
     let s = inc.length ? inc.join(' 且 ') : '全部作者';
     if (exc.length) s += '，去掉 ' + exc.join('、');
@@ -5119,18 +5288,32 @@ function refreshAuthorSentence() {
 // 触发式应用：点选后立刻生效
 function applyFilterPanel() {
     state.filters = readFilterPanel();
+    syncAuthorFixRow();          // 追更一变，定档行跟着出现/收起（收起时条件一起清）
     updateFilterDot();
     updateExportBtn();
     refreshAuthorSentence();
     applyFilters();
 }
 
+// 定档行的显隐跟着「追更」走：可见性真的变了才重建（重建会按当前值勾回去）。
+// 重建后必须重读一次面板 —— 收起时 renderAuthorFixOpts 把 fix 清空了。
+function syncAuthorFixRow() {
+    const row = document.getElementById('authorFixRow');
+    if (!row) return;
+    const f = state.filters || {};
+    const vis = watchFixVisible(f.watch, (f.matchMap || {}).watch);
+    if (vis === !row.classList.contains('hidden')) return;
+    renderAuthorFixOpts(f.fix);
+    state.filters = readFilterPanel();
+}
+
 // 重置：恢复全部筛选为默认值（不限），并立即应用
 function resetFilterPanel() {
     state.filters = {
-        sec_uid: '', starred: '', watch: '', latest: '', latestFrom: '', latestTo: '',
+        sec_uid: '', starred: '', watch: [], fix: [], latest: '', latestFrom: '', latestTo: '',
         level: [], tag: [], cover: [], status: [], freq: [],
-        matchMap: { level: 'or', tag: 'or', cover: 'or', status: 'or', freq: 'or', latest: 'or' },
+        matchMap: { level: 'or', tag: 'or', cover: 'or', status: 'or', freq: 'or',
+            watch: 'or', fix: 'or', latest: 'or' },
     };
     syncFilterPanelFromState();
     updateFilterDot();
@@ -5142,7 +5325,8 @@ function resetFilterPanel() {
 // 筛选面板有生效条件时，筛选按钮上亮一个小圆点
 function updateFilterDot() {
     const f = state.filters || {};
-    const active = !!(f.sec_uid || f.starred || f.watch || f.latest
+    const active = !!(f.sec_uid || f.starred || f.latest
+        || (f.watch && f.watch.length) || (f.fix && f.fix.length)
         || (f.level && f.level.length) || (f.tag && f.tag.length)
         || (f.cover && f.cover.length)
         || (f.status && f.status.length) || (f.freq && f.freq.length));
@@ -6049,22 +6233,14 @@ const NC_FILTERS = [
 // 语义也照抄：每行左边圆钮 ＋=包含 / －=排除；同一行勾多个是「命中任一」；
 // 不同行之间：＋ 行都要满足、－ 行命中的剔除；一个都不勾 = 全部。
 // 真正的判定在服务端 _build_attr_tests（导出/全部作者/新下载/这里共用同一份）。
-const NC_FROW_DEFS = [
-    ['level', '等级', [['__unset', '未设置'], ['夯', '夯'], ['顶级', '顶级'], ['一般', '一般'], ['拉', '拉']]],
-    ['status', '状态', null],      // null = 用 EXPORT_STATUS_LIST 现拼
-    ['tag', '标签', null],         // null = 用 meta 里的标签现拼
-    ['freq', '频率', [['__unset', '未设置'], ['day', 'day'], ['3天', '3天'], ['周', '周'], ['月', '月']]],
-    ['watch', '追更', [['yes', '追更中'], ['no', '不追更']]],
-    ['cover', '封面', [['has', '有封面'], ['none', '无封面']]],
-];
+// 范围那一栏的行：**行名与顺序直接来自公共筛选核心**（AF_ROW_ORDER / AF_ROW_SHORT），
+// 候选值也走 afOptions() —— 四处筛选真正共用一份（2026-11-27 收敛）。
+const NC_FROW_DEFS = AF_ROW_ORDER.map((key) => [key, AF_ROW_SHORT[key], null]);
 // 最后下载时间：导出页是「自选日期区间」，这里给常用的几档（同一口径，只是更省地方）
 const NC_LATEST_OPTS = [
     ['', '不限'], ['today', '今天'], ['3d', '近 3 天'], ['7d', '近 7 天'],
     ['30d', '近 30 天'], ['old', '30 天前'],
 ];
-const NC_ROW_LABEL = { level: '等级', status: '状态', tag: '标签', freq: '频率',
-    watch: '追更', cover: '封面' };
-
 const ncState = {
     data: null, filter: 'new', view: 'table', timer: 0, pulled: false,
     // 筛选：{level:[], status:[], tag:[], freq:[], watch:[], cover:[]}，match 每行 ＋/－
@@ -6094,29 +6270,21 @@ function ncSavePrefs() {
     } catch (e) { /* 存不了就算了 */ }
 }
 
-// 某一行的候选值（状态/标签是现拼的）
-function ncRowValues(key) {
-    if (key === 'status') {
-        return [['__unset', '未设置']].concat(EXPORT_STATUS_LIST.map((s) => [s, s]));
-    }
-    if (key === 'tag') {
-        const tags = Object.keys((state.meta && state.meta.tags) || {}).sort();
-        return [['__notag', '没有标签']].concat(tags.map((t) => [t, t]));
-    }
-    const def = NC_FROW_DEFS.filter((d) => d[0] === key)[0];
-    return (def && def[2]) || [];
-}
-
 function ncRenderFilterRows() {
     const box = document.getElementById('ncFilterRows');
     if (!box) return;
-    const rows = NC_FROW_DEFS.map(([key, label]) => {
+    // 定档是追更的子行：追更没勾「追更中」（或这一行是 －）就不渲染，
+    // 并把残留的值清掉 —— 和另外三处同一条规则（2026-11-27）。
+    const fixVis = watchFixVisible(ncState.filters.watch, ncState.match.watch);
+    if (!fixVis && ncState.filters.fix) ncState.filters.fix = [];
+    const rows = NC_FROW_DEFS.filter(([key]) => key !== 'fix' || fixVis).map(([key, label]) => {
         const mode = ncState.match[key] === 'not' ? 'not' : 'or';
         const sel = ncState.filters[key] || [];
-        const vals = ncRowValues(key).map(([v, t]) =>
-            '<label class="opt-chip"><input type="checkbox" data-nck="' + key + '" value="' +
-            escapeHtml(v) + '"' + (sel.indexOf(v) >= 0 ? ' checked' : '') +
-            ' onchange="ncOnCheck()"><span>' + escapeHtml(t) + '</span></label>').join('');
+        // 选项 HTML 也走公共核心（afOptsHtml）：class / data 属性 / 包装由这一页指定
+        const vals = afOptsHtml(key, {
+            cls: 'opt-chip', dataKey: 'nck', optWrap: true, onChange: 'ncOnCheck()',
+            checked: (v) => sel.indexOf(v) >= 0,
+        });
         return '<div class="nc-frow" data-ncrk="' + key + '">' +
             // 圆钮直接套 .export-match（那套 ＋/－ 配色是导出页的，别再写一份）
             '<span class="export-match"><button type="button" class="em-btn ' + mode + '" data-mode="' + mode + '"' +
@@ -6139,6 +6307,7 @@ function ncRenderFilterRows() {
 function ncOnCheck() {
     const box = document.getElementById('ncFilterRows');
     if (!box) return;
+    const prevVis = watchFixVisible(ncState.filters.watch, ncState.match.watch);
     const out = {};
     Array.from(box.querySelectorAll('input[data-nck]')).forEach((i) => {
         const k = i.getAttribute('data-nck');
@@ -6146,6 +6315,13 @@ function ncOnCheck() {
         (out[k] = out[k] || []).push(i.value);
     });
     ncState.filters = out;
+    // 追更一变：定档行该出现/收起时重画整块（重画会按新状态勾回去，不可见的值自然没了）
+    const vis = watchFixVisible(out.watch, ncState.match.watch);
+    if (prevVis !== vis) {
+        ncRenderFilterRows();
+        return;                      // 重画末尾已经 ncUpdateScopeSum + 存偏好
+    }
+    if (!vis) delete ncState.filters.fix;
     ncSavePrefs();
     ncUpdateScopeSum();
 }
@@ -6179,25 +6355,13 @@ function ncLatestRange() {
 }
 
 // 范围那一行的一句话：让人一眼看出「这次会查什么」
+// 属性部分用公共核心 afSentence（和新下载 / 全部作者 / 导出同一份说法），这里只补「最后下载」。
 function ncUpdateScopeSum() {
     const el = document.getElementById('ncScopeSum');
     if (!el) return;
-    const parts = [];
-    NC_FROW_DEFS.forEach(([key]) => {
-        const sel = ncState.filters[key] || [];
-        if (!sel.length) return;
-        const mode = ncState.match[key] === 'not' ? 'not' : 'or';
-        const vals = sel.map((v) => {
-            if (v === '__unset') return '未设置';
-            if (v === '__notag') return '没有标签';
-            if (v === 'yes') return '追更中';
-            if (v === 'no') return '不追更';
-            if (v === 'has') return '有封面';
-            if (v === 'none') return '无封面';
-            return v;
-        }).join('/');
-        parts.push((mode === 'not' ? '去掉 ' : '') + NC_ROW_LABEL[key] + '=' + vals);
-    });
+    const base = afSentence(ncState.filters, ncState.match);
+    const parts = base.inc.slice();
+    if (base.exc.length) parts.push('去掉 ' + base.exc.join('、'));
     if (ncState.latest) {
         const t = (NC_LATEST_OPTS.filter((x) => x[0] === ncState.latest)[0] || ['', ''])[1];
         parts.push('最后下载=' + t);
@@ -7846,13 +8010,15 @@ async function addFavoriteToBlacklist(btn) {
 
 // ===== 导出作者信息（左：选作者 / 右：DouK 参数 + 导出格式） =====
 const exportState = {
-    level: [], tag: [], status: [], freq: [], watch: [], cover: [],
+    level: [], tag: [], status: [], freq: [], watch: [], fix: [], cover: [],
     latest: '', latestFrom: '', latestTo: '',
     // 每行左侧的圆钮（2026-11-05 用户口径）：
     //   or  = ＋ 包含：这一行勾中的值属于「我要的」
     //   not = － 排除：这一行勾中的值属于「我要去掉的」
     // 行内多值取「命中任一」，不同行之间要同时满足；全都不勾 = 全部作品。
-    matchMap: { level: 'or', tag: 'or', status: 'or', freq: 'or', watch: 'or', cover: 'or', latest: 'or' },
+    // fix 是「追更」的子行（2026-11-27，和另外三处筛选统一）。
+    matchMap: { level: 'or', tag: 'or', status: 'or', freq: 'or', watch: 'or',
+        fix: 'or', cover: 'or', latest: 'or' },
     uids: null, previewed: false,
     stale: false,            // 预览之后又改了筛选 → 旧名单作废，但提示要留着
     // 2026-11-01：导出对象有两个来源 ——
@@ -8257,29 +8423,25 @@ async function openExportView() {
     if (eb) eb.classList.add('hidden');
     restoreViewScroll('export');
     refreshQueue();
-    // 标签列表来自 meta
-    const tags = Object.keys((state.meta && state.meta.tags) || {}).sort();
-    // 「未设置 / 没有标签」这类兜底项统一排在该行最前（用户 2026-11-05 要求）
+    // 标签列表来自 meta —— 候选值统一走 afOptions()（和新下载 / 全部作者 / 新作品检测同一份）
     const rows = [
-        ['exportLevelRadios', 'expLevel', 'level',
-            [['__unset', '未设置'], ['夯', '夯'], ['顶级', '顶级'], ['一般', '一般'], ['拉', '拉']], exportState.level],
-        ['exportTagRadios', 'expTag', 'tag',
-            [['__notag', '没有标签']].concat(tags.map((t) => [t, t])), exportState.tag],
-        ['exportStatusRadios', 'expStatus', 'status',
-            [['__unset', '未设置']].concat(EXPORT_STATUS_LIST.map((s) => [s, s])), exportState.status],
-        ['exportFreqRadios', 'expFreq', 'freq',
-            [['__unset', '未设置'], ['day', 'day'], ['3天', '3天'], ['周', '周'], ['月', '月']], exportState.freq],
-        // 追更：布尔，勾「追更中」= 只要名单里的；勾「不追更」= 只要名单外的；两个都勾 = 全部
-        ['exportWatchRadios', 'expWatch', 'watch',
-            [['yes', '追更中'], ['no', '不追更']], exportState.watch],
-        ['exportCoverRadios', 'expCover', 'cover',
-            [['has', '有封面'], ['none', '无封面']], exportState.cover],
+        ['exportLevelRadios', 'expLevel', 'level', afOptions('level'), exportState.level],
+        ['exportTagRadios', 'expTag', 'tag', afOptions('tag'), exportState.tag],
+        ['exportStatusRadios', 'expStatus', 'status', afOptions('status'), exportState.status],
+        ['exportFreqRadios', 'expFreq', 'freq', afOptions('freq'), exportState.freq],
+        // 追更：勾「追更中」= 只要名单里的；勾「不追更」= 只要名单外的；两个都勾 = 全部
+        ['exportWatchRadios', 'expWatch', 'watch', afOptions('watch'), exportState.watch],
+        // 定档：追更的子行（2026-11-27 四处统一）。值 = auto / 秒，可多选
+        ['exportFixRadios', 'expFix', 'fix', afOptions('fix'), exportState.fix || []],
+        ['exportCoverRadios', 'expCover', 'cover', afOptions('cover'), exportState.cover],
     ];
     rows.forEach(([boxId, name, _key, items, sel]) => {
         const box = document.getElementById(boxId);
         if (!box) return;
         box.innerHTML = items.map(([v, t]) => expCheckHtml(name, v, t, sel.includes(v))).join('');
     });
+    // 定档行显隐：追更没勾「追更中」时收起来（并把条件清掉，不留隐形筛选）
+    syncExportFixRow();
     // 已下载作品最后时间：单选取一个区间（单选语义，跟「更新频率」的多选不一样）
     document.getElementById('exportLatestRadios').innerHTML =
         EXPORT_LATEST_LIST.map(([v, label]) =>
@@ -8295,7 +8457,7 @@ async function openExportView() {
             const t = e.target;
             if (!t) return;
             const n = t.name || '';
-            if (/^exp(Level|Tag|Status|Freq|Watch|Cover|Latest)$/.test(n) || t.id === 'exportLatestFrom' || t.id === 'exportLatestTo') {
+            if (/^exp(Level|Tag|Status|Freq|Watch|Fix|Cover|Latest)$/.test(n) || t.id === 'exportLatestFrom' || t.id === 'exportLatestTo') {
                 markExportDirty();
                 refreshExportSentence();
             }
@@ -8352,10 +8514,11 @@ function restoreExportUI() {
 // 「清空」：把选作者的条件、预览列表、已选名单一次性清掉（只有点它才清）
 function clearExportAll() {
     exportState.level = []; exportState.tag = []; exportState.status = []; exportState.freq = [];
-    exportState.watch = []; exportState.cover = [];
+    exportState.watch = []; exportState.fix = []; exportState.cover = [];
     exportState.latest = ''; exportState.latestFrom = ''; exportState.latestTo = '';
     // 每行的 ＋/－ 回到默认：全 ＋（包含）
-    exportState.matchMap = { level: 'or', tag: 'or', status: 'or', freq: 'or', watch: 'or', cover: 'or', latest: 'or' };
+    exportState.matchMap = { level: 'or', tag: 'or', status: 'or', freq: 'or', watch: 'or',
+        fix: 'or', cover: 'or', latest: 'or' };
     exportState.uids = null; exportState.previewed = false; exportState.stale = false;
     exportState.source = 'filter'; exportState.secUids = [];
     exportPreviewHtml = '';
@@ -8373,6 +8536,7 @@ function clearExportAll() {
     if (t) t.value = '';
     const range = document.getElementById('exportLatestRange');
     if (range) range.classList.add('hidden');
+    syncExportFixRow();          // 定档行也回到收起状态（追更已清空）
     const box = document.getElementById('exportPreview');
     if (box) { box.innerHTML = ''; box.classList.add('hidden'); }
     const sub = document.getElementById('exportCountSub');
@@ -8409,6 +8573,8 @@ function renderExportMatch() {
 function toggleExportMatch(key) {
     if (!exportState.matchMap) exportState.matchMap = {};
     exportState.matchMap[key] = (exportState.matchMap[key] === 'not') ? 'or' : 'not';
+    // 「追更」切成 － 时，定档子行跟着收起（和勾选路线同一套规则）
+    if (key === 'watch') syncExportFixRow();
     renderExportMatch();
     markExportDirty();
     refreshExportSentence();
@@ -8417,7 +8583,7 @@ function toggleExportMatch(key) {
 // ===== 「① 选作者」的一行：勾选框 + 全选 + 一句人话描述（用户 2026-11-05 要求） =====
 const EXP_CHECK_STATE = {
     expLevel: 'level', expTag: 'tag', expStatus: 'status', expFreq: 'freq',
-    expWatch: 'watch', expCover: 'cover',
+    expWatch: 'watch', expFix: 'fix', expCover: 'cover',
 };
 
 function expCheckHtml(name, value, label, checked) {
@@ -8429,8 +8595,22 @@ function onExportCheckChange(name) {
     const key = EXP_CHECK_STATE[name];
     if (!key) return;
     exportState[key] = collectExport(name);
+    // 追更一改，定档子行的出现/收起跟着变（收起时条件一并清掉）
+    if (key === 'watch') syncExportFixRow();
     markExportDirty();
     refreshExportSentence();
+}
+
+// 定档行（导出页）的显隐与清空 —— 规则同「新下载」：
+// 只有「追更 = 追更中（＋）」时才看得见；看不见就不允许还有条件在后台生效。
+function syncExportFixRow() {
+    const row = document.getElementById('exportFixRow');
+    if (!row) return;
+    const vis = watchFixVisible(exportState.watch, (exportState.matchMap || {}).watch);
+    row.classList.toggle('hidden', !vis);
+    if (vis) return;
+    exportState.fix = [];
+    document.querySelectorAll('#exportFixRadios input').forEach((i) => { i.checked = false; });
 }
 
 // 「作者等级」旁边那颗「全选」：全勾上再点一次就是全不选（方便「只排除某几个」的场景）
@@ -8445,21 +8625,8 @@ function exportRowAll(name) {
     refreshExportSentence();
 }
 
-const EXP_ROW_LABEL = {
-    level: '等级', tag: '标签', status: '账号状态', freq: '更新频率', watch: '追更',
-    cover: '封面', latest: '最后下载时间',
-};
-
-function expValText(key, v) {
-    if (v === '__unset') return '未设置';
-    if (v === '__notag') return '没有标签';
-    if (v === 'yes' && key === 'watch') return '追更中';
-    if (v === 'no' && key === 'watch') return '不追更';
-    if (key === 'cover') return v === 'has' ? '有封面' : '无封面';
-    return v;
-}
-
-// 一行的描述片段：+ 行 → 「等级：夯、顶级」；- 行 → 「纹身标签」
+// 一行的描述片段：+ 行 → 「等级：夯、顶级」；- 行 → 「纹身标签」。
+// 等级/标签/状态/频率/追更/定档/封面统一走 afRowText；只有「最后下载」是这一页独有的。
 function expRowText(key) {
     if (key === 'latest') {
         if (!exportState.latest) return '';
@@ -8472,26 +8639,17 @@ function expRowText(key) {
         const hit = EXPORT_LATEST_LIST.find(([v]) => v === exportState.latest);
         return '最后下载：' + (hit ? hit[1] : exportState.latest);
     }
-    const arr = exportState[key] || [];
-    if (!arr.length) return '';
-    const vals = arr.map((v) => expValText(key, v)).join('、');
-    if (key === 'level') return '等级：' + vals;
-    if (key === 'status') return '状态：' + vals;
-    if (key === 'tag') return vals + '标签';
-    if (key === 'freq') return '频率：' + vals;
-    if (key === 'watch') return '追更：' + vals;
-    return vals;
+    return afRowText(key, exportState[key]);
 }
 
 // 拼成一句给用户看的话：「全部作品，去掉 纹身标签」/「等级是 夯，去掉 注销」
+// 属性部分与另外三页同一份（afSentence），最后接上这一页独有的「最后下载」。
 function exportSentence() {
-    const inc = [], exc = [];
-    ['level', 'tag', 'status', 'freq', 'watch', 'cover', 'latest'].forEach((key) => {
-        const t = expRowText(key);
-        if (!t) return;
-        const isNot = (exportState.matchMap || {})[key] === 'not';
-        (isNot ? exc : inc).push(t);
-    });
+    const base = afSentence(exportState, exportState.matchMap);
+    const inc = base.inc.slice();
+    const exc = base.exc.slice();
+    const lt = expRowText('latest');
+    if (lt) (((exportState.matchMap || {}).latest === 'not') ? exc : inc).push(lt);
     let s = inc.length ? inc.join(' 且 ') : '全部作品';
     if (exc.length) s += '，去掉 ' + exc.join('、');
     return s;
@@ -8546,13 +8704,9 @@ function exportFilterParams() {
     if (exportState.tag.length) params.set('tag', exportState.tag.join(','));
     if (exportState.status.length) params.set('status', exportState.status.join(','));
     if (exportState.freq.length) params.set('freq', exportState.freq.join(','));
-    // 追更：后端只认单值 yes/no；两个都勾（= 全部）或都没勾（= 不限）时不传
-    if (exportState.watch.length === 1) params.set('watch', exportState.watch[0]);
     if (exportState.cover && exportState.cover.length) params.set('cover', exportState.cover.join(','));
-    // 每行自己的开关：match_x=not 表示这一行是「排除」；不传 = 包含（默认）
-    Object.keys(exportState.matchMap || {}).forEach((k) => {
-        if (exportState.matchMap[k] === 'not') params.set('match_' + k, 'not');
-    });
+    // 追更 / 定档 / 每行圆钮：和其它三页共用同一段编码（afPutParams）
+    afPutParams(params, exportState, exportState.matchMap);
     if (exportState.latest === 'custom') {
         const f = document.getElementById('exportLatestFrom').value;
         const t = document.getElementById('exportLatestTo').value;
@@ -9199,19 +9353,7 @@ function ndFilterActive() {
 // 定档是追更名单里的一种节奏，不追更的人没有档可谈；而且「排除追更中」时它更是反的。
 // 看不见的条件绝不能还在后台生效 —— 隐藏时由 renderNdFilter() 清空 fix。
 function ndFixVisible() {
-    if (ndFilter.matchMap.watch === 'not') return false;
-    return ndFilter.watch.indexOf('yes') >= 0;
-}
-
-// 定档的候选项：自动（跟随活跃度分档）+ 手动指定的固定间隔。
-// 值用秒（和 watch.json 的 interval 同单位），'auto' 代表 interval=0。
-// 文案直接复用作者详情页的 WATCH_FREQS，两处对同一件事只有一套叫法。
-function ndFixOptions() {
-    const out = [['auto', '自动定档']];
-    WATCH_FREQS.forEach(function (f) {
-        if (f[0] > 0) out.push([String(f[0]), f[1]]);
-    });
-    return out;
+    return watchFixVisible(ndFilter.watch, ndFilter.matchMap.watch);
 }
 
 function updateNdFilterDot() {
@@ -9232,31 +9374,28 @@ function toggleNdFilter() {
 
 // 面板内容：选项 + 已勾状态 + 每行的 ＋/－
 function renderNdFilter() {
-    const tags = Object.keys((state.meta && state.meta.tags) || {}).sort();
     const box = (id, html) => { const e = document.getElementById(id); if (e) e.innerHTML = html; };
-    const ck = (name, v, arr, label) => '<label><input type="checkbox" name="' + name + '" value="' +
-        escapeHtml(v) + '" ' + (arr.indexOf(v) >= 0 ? 'checked' : '') +
-        ' onchange="ndFilterChange()"> ' + escapeHtml(label) + '</label>';
+    // 候选值 / 选项 HTML 都来自公共筛选核心（afOptions / afOptsHtml），
+    // 这一页只决定「放在哪个容器、哪段 class」。
+    const opts = (key, name, sel) => afOptsHtml(key, {
+        name: name,
+        checked: (v) => (sel || []).indexOf(v) >= 0,
+        onChange: 'ndFilterChange()',
+    });
 
-    // 「未设置 / 没有标签」这类兜底项统一排在该行最前（2026-11-05 用户要求）
-    box('ndLevelOpts', ['__unset', '夯', '顶级', '一般', '拉']
-        .map((v) => ck('ndLevel', v, ndFilter.level, v === '__unset' ? '未设置' : v)).join(''));
-    box('ndTagOpts', [['__notag', '没有标签']].concat(tags.map((t) => [t, t]))
-        .map(([v, t]) => ck('ndTag', v, ndFilter.tag, t)).join(''));
-    box('ndStatusOpts', [['__unset', '未设置']].concat(EXPORT_STATUS_LIST.map((s) => [s, s]))
-        .map(([v, t]) => ck('ndStatus', v, ndFilter.status, t)).join(''));
-    box('ndFreqOpts', ['__unset', 'day', '3天', '周', '月']
-        .map((v) => ck('ndFreq', v, ndFilter.freq, v === '__unset' ? '未设置' : v)).join(''));
-    box('ndWatchOpts', [['yes', '追更中'], ['no', '不追更']]
-        .map(([v, t]) => ck('ndWatch', v, ndFilter.watch, t)).join(''));
+    // 「未设置 / 没有标签」这类兜底项由 afOptions 统一排在该行最前（2026-11-05 用户要求）
+    box('ndLevelOpts', opts('level', 'ndLevel', ndFilter.level));
+    box('ndTagOpts', opts('tag', 'ndTag', ndFilter.tag));
+    box('ndStatusOpts', opts('status', 'ndStatus', ndFilter.status));
+    box('ndFreqOpts', opts('freq', 'ndFreq', ndFilter.freq));
+    box('ndWatchOpts', opts('watch', 'ndWatch', ndFilter.watch));
 
     // 定档：跟在「追更」后面级联出现（追更中才谈得上定档），可多选。
     // 2026-11-27 用户口径：和「是否追更」同一套交互 —— 选了「追更中」才展开这一行。
     const fixRow = document.getElementById('ndFixRow');
     if (!ndFixVisible()) ndFilter.fix = [];        // 行藏起来就不能还有条件在生效
     if (fixRow) fixRow.classList.toggle('hidden', !ndFixVisible());
-    box('ndFixOpts', ndFixOptions()
-        .map(([v, t]) => ck('ndFix', v, ndFilter.fix, t)).join(''));
+    box('ndFixOpts', opts('fix', 'ndFix', ndFilter.fix));
     box('ndLatestOpts', EXPORT_LATEST_LIST.filter(([v]) => v !== 'custom')
         .map(([v, label]) => '<label><input type="radio" name="ndLatest" value="' + v + '" ' +
             (v === (ndFilter.latest || '') ? 'checked' : '') + ' onchange="ndFilterChange()"> ' +
@@ -9319,14 +9458,8 @@ function ndFilterParams() {
     if (ndFilter.tag.length) p.set('tag', ndFilter.tag.join(','));
     if (ndFilter.status.length) p.set('status', ndFilter.status.join(','));
     if (ndFilter.freq.length) p.set('freq', ndFilter.freq.join(','));
-    // 追更：只勾「追更中」或只勾「不追更」才筛；两个都勾（= 全部）不传
-    if (ndFilter.watch.length === 1) p.set('watch', ndFilter.watch[0]);
-    // 定档：auto = 自动分档（interval=0），其余是手动指定的固定间隔（秒）。
-    // 有没有条件由面板的可见性决定（见 ndFixVisible）：藏起来的行不会留下隐形筛选。
-    if (ndFixVisible() && ndFilter.fix.length) p.set('fix', ndFilter.fix.join(','));
-    Object.keys(ndFilter.matchMap || {}).forEach((k) => {
-        if (ndFilter.matchMap[k] === 'not') p.set('match_' + k, 'not');
-    });
+    // 追更 / 定档 / 每行圆钮：四页共用的同一段编码（afPutParams）
+    afPutParams(p, ndFilter, ndFilter.matchMap);
     // 「最后下载」只留预设档：这一页本来就按下载时间切范围，再给自选日期纯属添乱
     if (ndFilter.latest && ndFilter.latest !== 'custom') {
         const days = parseInt(ndFilter.latest, 10);

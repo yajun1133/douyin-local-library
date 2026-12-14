@@ -4305,7 +4305,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c202';
+    content: 'v20261115c204';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -7856,3 +7856,7 @@ details > summary:focus-visible {
     box-shadow: none;
 }
 .ndf-row.hidden { display: none !important; }
+
+/* 全部作者筛选：定档子行的收起（和 .ndf-row.hidden 同一个原因 ——
+   .hidden 定义在 686 行，早于 .filter-group 的 display:flex，同特异度会被盖掉） */
+.filter-group.hidden { display: none !important; }

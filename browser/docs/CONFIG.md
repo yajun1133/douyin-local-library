@@ -264,11 +264,14 @@ curl --noproxy 127.0.0.1 -X POST "http://127.0.0.1:8723/api/rescan"
 :: 7) 最近下载（今天 0 点之后）
 curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/new_downloads?since=0&limit=50"
 
-:: 7b) 最近下载 + 作者属性筛选（参数与 /api/authors 同一套）
+:: 7b) 最近下载 + 作者属性筛选（参数与 /api/authors 同一套，四处筛选共用一份实现）
 ::     watch=yes 只留追更名单里的人；fix=auto 只看自动分档，fix=86400 只看「定档 1 天」，
 ::     逗号可多选（fix=86400,259200）；不传 fix = 不按定档筛
 curl --noproxy 127.0.0.1 -G "http://127.0.0.1:8723/api/new_downloads" ^
      --data "since=0" --data "watch=yes" --data "fix=86400"
+
+:: 7c) 同一个筛选用在作者列表（全部作者 / 导出预览都是这个接口）
+curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/authors?limit=5&watch=yes&fix=86400"
 
 :: 8) 回收站列表
 curl --noproxy 127.0.0.1 -X POST -d "{}" "http://127.0.0.1:8723/api/recycle/list"

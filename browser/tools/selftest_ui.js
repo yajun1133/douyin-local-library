@@ -28,6 +28,7 @@ const sandbox = {
     console,
     Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, Error, isNaN, isFinite,
     parseInt, parseFloat, encodeURIComponent, decodeURIComponent, Promise, Set, Map,
+    URLSearchParams,
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     requestAnimationFrame: () => 0,
     localStorage: {
@@ -69,7 +70,8 @@ try {
         + ' uiToggleField, uiSaveFields, wvRenderAccounts, queueState, renderQueue,'
         + ' ncState, ncRender, ncRenderFilterRows, ncUpdateScopeSum, ncLatestRange,'
         + ' ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml, ncRenderScope,'
-        + ' watchBarHtml, WATCH_FREQS, ndMergeItem };';
+        + ' watchBarHtml, WATCH_FREQS, ndMergeItem, afOptions, afVisible, afRowText,'
+        + ' afPutParams, afSentence, watchFixOptions, watchFixVisible };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
     console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
@@ -211,6 +213,28 @@ chk('每组数量关了', !/nd-cnt/.test(nd), '');
 chk('发布时间关了', !/nd-time/.test(cardN), '');
 chk('等级还在', /mini-tag/.test(nd), '');
 Object.keys(T.uiFields.newdl).forEach((k) => { T.uiFields.newdl[k] = true; });
+
+// 2026-11-27：四处筛选（全部作者 / 导出 / 新下载 / 新作品检测）收敛成一份核心，
+// 这里锁住「候选值 / 级联 / 文案 / 参数」—— 以后任何一个页面改歪了，这里会先红。
+console.log('\n[6c] 作者属性筛选：四处共用一份核心');
+const afFix = T.afOptions('fix');
+chk('定档候选 = 自动 + 8 个固定间隔', afFix.length === 9 && afFix[0][0] === 'auto', JSON.stringify(afFix));
+chk('定档第一项写「自动定档」', afFix[0][1] === '自动定档', afFix[0][1]);
+chk('追更候选只有 追更中 / 不追更', T.afOptions('watch').map((x) => x[0]).join() === 'yes,no', '');
+chk('定档：追更中才可见', T.afVisible('fix', { watch: ['yes'] }, { watch: 'or' }) === true, '');
+chk('定档：不追更时隐藏', T.afVisible('fix', { watch: ['no'] }, { watch: 'or' }) === false, '');
+chk('定档：追更行切 － 时隐藏', T.afVisible('fix', { watch: ['yes'] }, { watch: 'not' }) === false, '');
+chk('一行文案：定档 1 天', T.afRowText('fix', ['86400']) === '定档：1 天', T.afRowText('fix', ['86400']));
+const afP1 = new URLSearchParams();
+T.afPutParams(afP1, { watch: ['yes'], fix: ['86400'] }, {});
+chk('参数：watch=yes&fix=86400', afP1.toString() === 'watch=yes&fix=86400', afP1.toString());
+const afP2 = new URLSearchParams();
+T.afPutParams(afP2, { watch: ['yes', 'no'], fix: ['86400'] }, {});
+chk('追更两个都勾 → 不传 watch，只传 fix',
+    afP2.get('watch') === null && afP2.get('fix') === '86400', afP2.toString());
+const afP3 = new URLSearchParams();
+T.afPutParams(afP3, { watch: ['no'], fix: ['86400'] }, {});
+chk('不追更时不传 fix（级联兜底）', afP3.get('fix') === null, afP3.toString());
 
 // 2026-11-23 用户报「作品呢？」：实况图帖（静帧 jpeg + 3 秒动效 mp4 同一条）在新下载里
 // 只翻得出 2 段 mp4，3 张图被聚合逻辑吞了。口径：**一个文件都不许丢**，
@@ -446,12 +470,12 @@ chk('范围摘要默认写「全部账号」', (ncEls.ncScopeSum.textContent || 
 T.ncState.filters = { status: ['禁言/封号'] };
 T.ncState.match = { status: 'or' };
 T.ncUpdateScopeSum();
-chk('勾了状态 → 摘要写「状态=禁言/封号」',
-    (ncEls.ncScopeSum.textContent || '').indexOf('状态=禁言/封号') >= 0, ncEls.ncScopeSum.textContent);
+chk('勾了状态 → 摘要写「状态：禁言/封号」',
+    (ncEls.ncScopeSum.textContent || '').indexOf('状态：禁言/封号') >= 0, ncEls.ncScopeSum.textContent);
 T.ncState.match = { status: 'not' };
 T.ncUpdateScopeSum();
-chk('切成 － → 摘要写「去掉 状态=…」',
-    (ncEls.ncScopeSum.textContent || '').indexOf('去掉 状态=') >= 0, ncEls.ncScopeSum.textContent);
+chk('切成 － → 摘要写「去掉 状态：…」',
+    (ncEls.ncScopeSum.textContent || '').indexOf('去掉 状态：') >= 0, ncEls.ncScopeSum.textContent);
 T.ncState.match = {}; T.ncState.filters = {};
 // 最后下载档位 → 日期（服务端只认 latest_after / latest_before）
 T.ncState.latest = 'today';

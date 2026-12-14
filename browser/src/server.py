@@ -3150,7 +3150,8 @@ def _newcheck_filter_q(filters):
     """
     f = filters if isinstance(filters, dict) else {}
     q = {}
-    for key in ("level", "status", "tag", "freq", "cover"):
+    # fix（定档）2026-11-27 新增：值是 auto 或秒数，可多选，形状与其它多选行一致
+    for key in ("level", "status", "tag", "freq", "cover", "fix"):
         v = f.get(key)
         if isinstance(v, (list, tuple)) and v:
             q[key] = [",".join(str(x) for x in v)]
@@ -3164,7 +3165,7 @@ def _newcheck_filter_q(filters):
         if v:
             q[key] = [v]
     mm = f.get("match") if isinstance(f.get("match"), dict) else {}
-    for key in ("level", "status", "tag", "freq", "cover", "latest"):
+    for key in ("level", "status", "tag", "freq", "cover", "watch", "fix", "latest"):
         v = str(mm.get(key) or "").strip().lower()
         if v in ("not", "or"):
             q["match_" + key] = [v]

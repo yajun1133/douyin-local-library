@@ -449,6 +449,30 @@ workKindOf(w)    // 按动图段数归类：1 段 → live_single，≥2 段 →
   「今天」里出现 2025 年发布的作品是正常的 —— 为避免误读，卡片日期前缀写的是 `发布 YYYY-MM-DD`
 - ⚠️ 别在客户端做这个筛选：一页只取 1200 个文件，客户端筛完会「看着像漏了很多」，实际是没翻到的页被筛掉了
 
+#### 3.4b 作者属性筛选的唯一实现：`af*`（2026-11-27）
+
+四处筛选：**全部作者**（`#filterPanel`）/ **导出作者信息**（`#exportView` ① 选作者）/
+**新下载**（`#ndFilterPanel`）/ **新作品检测**（批量获取资料页 `#ncFilterRows`）。
+
+以前每处各写一份行定义、候选值、级联、人话、参数 —— 2026-11-27 加「定档」时只改了
+新下载，另外三处立刻不一致。现在候选值与规则只在 `app.js` 的「作者属性筛选：唯一实现」一块：
+
+| 函数 | 作用 |
+|---|---|
+| `afOptions(key)` | 一行的候选值（`level/tag/status/freq/watch/fix/cover`，`__unset`/`__notag` 已内置） |
+| `afVisible(key, filters, matchMap)` | 定档跟随追更（唯一有级联关系的行） |
+| `afValueText/afRowText` | 值 / 一行 → 人话（「定档：1 天」） |
+| `afSentence(filters, matchMap)` | 整句 → `{text, inc, exc}`（各页再拼自己的星标/最后下载） |
+| `afPutParams(params, filters, matchMap)` | 写 query：`watch`（单值）、`fix`（可见才传）、`match_x=not` |
+| `afOptsHtml(key, cfg)` | 选项 checkbox 的 HTML（`name` / `class` / `data-*` 由各页给） |
+
+**外壳仍各写**（行的 class、圆钮位置、面板尺寸）—— 视觉可以不同，口径必须相同。
+改筛选口径只改这一块，四处同时生效；`selftest_ui.js` 的 `[6c]` 锁住了候选值 / 级联 / 文案 / 参数。
+
+服务端同样只有一份：`_build_attr_tests()`（`fix` 与 `watch` 一起读 `watch.json`），
+`/api/authors`、`/api/new_downloads`、`/api/new_check(/scope)` 共用；新作品检测走
+`_newcheck_filter_q()` 把 POST 的 `filters` 翻成同一形状（`fix` / `match_fix` 也在这里映射）。
+
 ### 3.5 封面 / 转码的硬件加速（2026-11-02）
 
 用户反馈「加载封面时 CPU 100%、显卡不动」。实测（12 核 + RTX 2060 SUPER，ffmpeg 8.1 LGPL 版）：

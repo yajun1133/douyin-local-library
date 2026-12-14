@@ -315,6 +315,38 @@ def totals():
     return {"authors": a or 0, "files": f or 0, "bytes": b or 0}
 
 
+def by_publish_date():
+    """按「作品发布日期」汇总 {日期: [文件数, 字节数]}（文件管理 → 发布分布用）。
+
+    日期取文件名前 10 位（`2026-11-28-昵称-描述.mp4`）：DouK 的 name_format 用的是
+    作品 `create_time`，所以这个日期是**发布日**，不是我们下载它的日子。一条图文作品的
+    几张图带同一个日期前缀，所以按日期求和 = 按作品求和，不会重复计。
+
+    为什么不用 file.mtime：mtime 是落盘时间，补更那天会堆出几千条的尖峰
+    （2026-11-25 一天 7300 个），看不出实际产能。发布日才对应「那天有多少新作品入库」。
+
+    2026-11-28 加到 download_db 而不是 server：这里能拿到常驻连接和 _LOCK，
+    全表 48 万行 group by 约 0.5 秒，页面只在切到「发布分布」时请求一次。
+    """
+    try:
+        c = _connect()
+    except sqlite3.Error:
+        return {}
+    try:
+        with _LOCK:
+            rows = c.execute(
+                "SELECT substr(name,1,10) AS d, COUNT(*), COALESCE(SUM(size),0) "
+                "FROM file "
+                "WHERE name GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*' "
+                "GROUP BY d"
+            ).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        c.close()
+    return {r[0]: [int(r[1] or 0), int(r[2] or 0)] for r in rows if r[0]}
+
+
 def recent(since=0, limit=600, uid=None, cursor=None, uids=None):
     """最近下载的文件（按 mtime 倒序），给「新下载」页用。
 

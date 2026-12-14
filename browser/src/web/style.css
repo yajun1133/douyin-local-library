@@ -4305,7 +4305,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c204';
+    content: 'v20261115c205';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -7860,3 +7860,198 @@ details > summary:focus-visible {
 /* 全部作者筛选：定档子行的收起（和 .ndf-row.hidden 同一个原因 ——
    .hidden 定义在 686 行，早于 .filter-group 的 display:flex，同特异度会被盖掉） */
 .filter-group.hidden { display: none !important; }
+
+/* ===== 文件管理：顶部横向功能条（2026-11-28）=====
+   原来是三段 section 纵向堆在 body 里，回收站要滚到底才看得见；
+   用户要求「每种功能都整合到最上方横向排列」，所以做成一排 chip。
+   注意：本文件尾部有 !important 覆盖层，新样式必须追加在最后。 */
+.files-tabs {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 0 0 14px;
+}
+.files-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 14px;
+    font-size: 13px;
+    font-family: inherit;
+    color: var(--text);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    cursor: pointer;
+    transition: border-color .12s, color .12s, background .12s;
+}
+.files-tab:hover { border-color: var(--primary); color: var(--primary); }
+.files-tab.active {
+    color: #fff;
+    background: var(--primary);
+    border-color: var(--primary);
+}
+.files-tab-n {
+    font-size: 11px;
+    line-height: 1.6;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--bg);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+.files-tab.active .files-tab-n { background: rgba(255, 255, 255, .24); color: #fff; }
+
+/* ===== 文件管理 → 发布分布：指标卡 + 柱状图 ===== */
+.pc-sum {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin: 10px 0 14px;
+}
+.pc-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 12px;
+    min-width: 0;
+}
+.pc-card-k { font-size: 11.5px; color: var(--text-muted); }
+.pc-card-v {
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--text);
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.02em;
+}
+.pc-card-s {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.pc-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
+}
+.pc-range {
+    height: 28px;
+    padding: 0 12px;
+    font-size: 12.5px;
+    font-family: inherit;
+    color: var(--text-muted);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    cursor: pointer;
+}
+.pc-range:hover { border-color: var(--primary); color: var(--primary); }
+.pc-range.active {
+    color: #fff;
+    background: var(--primary);
+    border-color: var(--primary);
+}
+.pc-hint { margin-left: auto; font-size: 11.5px; color: var(--text-muted); }
+
+.pc-plot {
+    display: flex;
+    gap: 8px;
+    height: 260px;
+    margin-top: 8px;
+}
+.pc-yaxis {
+    width: 42px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    text-align: right;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    padding-bottom: 1px;
+}
+.pc-area {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    border-bottom: 1px solid var(--border);
+}
+.pc-grid {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    pointer-events: none;
+}
+.pc-grid i { display: block; height: 1px; background: var(--border); opacity: .75; }
+.pc-bars {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: flex-end;
+    gap: 1px;
+}
+.pc-col {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    align-items: flex-end;
+    position: relative;
+}
+.pc-bar {
+    width: 100%;
+    background: rgba(254, 44, 85, .5);
+    border-radius: 2px 2px 0 0;
+    transition: background .1s;
+}
+.pc-bar.zero { background: transparent; }
+.pc-col.on .pc-bar { background: var(--primary); }
+.pc-xlab {
+    position: relative;
+    height: 16px;
+    margin: 5px 0 0 50px;   /* 50 = yaxis 42 + gap 8，和柱区左边界对齐 */
+}
+.pc-xlab span {
+    position: absolute;
+    top: 0;
+    transform: translateX(-50%);
+    font-size: 10.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.pc-tip {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform: translate(-50%, -100%);
+    padding: 6px 9px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #fff;
+    background: #1f2937;
+    border-radius: 8px;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 6;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
+}
+.pc-tip b { font-weight: 600; }
+.pc-tip-s { color: #cbd5e1; font-size: 11px; }
+
+@media (max-width: 860px) {
+    .pc-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .pc-plot { height: 220px; }
+}

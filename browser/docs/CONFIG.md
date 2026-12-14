@@ -276,6 +276,12 @@ curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/authors?limit=5&watch=yes&fi
 :: 8) 回收站列表
 curl --noproxy 127.0.0.1 -X POST -d "{}" "http://127.0.0.1:8723/api/recycle/list"
 
+:: 8b) 文件管理 → 发布分布（2026-11-28 加）：按**作品发布日期**汇总每天的作品数与体积。
+::     首次约 0.6~1 秒（35 万作品 + 48 万文件），之后按 data.json / download_log.db 的
+::     mtime+size 缓存，命中几毫秒。文件管理页默认落在这一块。
+::     返回 {ok, days:[{d,w,f,b}], total:{works,files,bytes}, first, last}
+curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/files/publish_stats"
+
 :: 9) 插件服务：按 sec_uid 查本地有没有
 curl --noproxy 127.0.0.1 "http://127.0.0.1:8790/lookup?sec_uid=MS4wLjABAAAA..."
 

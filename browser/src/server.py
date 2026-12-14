@@ -1516,6 +1516,77 @@ def _files_dup_stats():
     return {"ok": True, "root": root, "items": items, "total_files": tf, "total_bytes": tb}
 
 
+# ===== 文件管理 → 发布分布（2026-11-28）=====
+# 口径：横轴是**作品发布日期**，不是我们下载它的日子。
+# 用户原话：「统计内容不要做每天下载量，直接统计当天发布的作品占比。通过这个占比，
+# 我就能看到每天追更下载了多少」。按下载日统计时，补更那天的尖峰（11-25 一天 7300 条）
+# 会把日常产能全盖住；按发布日看，每根柱子 = 那天发布、而且库里确实有的作品，
+# 最近的柱子高度就是追更当天抓回来的量，除全库作品数就是占比。
+# 两个来源的日期天然对齐：作品数取 data.json 的 works[].date；体积取 download_log.db
+# 按文件名前 10 位求和（文件名里的日期就是 DouK 用 create_time 命名的发布日）。
+_PUB_STATS = {"key": None, "val": None}
+_PUB_LOCK = threading.RLock()
+
+
+def _files_publish_stats():
+    """作品发布分布：每天发布多少作品、多大体积、占全库多少。
+
+    结果按 (data.json mtime+size, download_log.db mtime+size) 缓存：扫描/追更落盘后
+    key 自然变，下次请求重算，不需要谁去手动失效。首次约 1 秒（35 万条 works 遍历
+    加 48 万行 group by），命中缓存几毫秒。
+    """
+    try:
+        d_key = (os.path.getmtime(DATA_JSON), os.path.getsize(DATA_JSON))
+    except OSError:
+        d_key = (0, 0)
+    try:
+        b_key = (os.path.getmtime(download_db.DB_PATH), os.path.getsize(download_db.DB_PATH))
+    except OSError:
+        b_key = (0, 0)
+    key = d_key + b_key
+    with _PUB_LOCK:
+        if _PUB_STATS["key"] == key and _PUB_STATS["val"] is not None:
+            return _PUB_STATS["val"]
+
+    load_data()
+    # 取引用后直接遍历：load_data 是「新建 dict 再整体替换 CACHE["accounts"]」，
+    # 手上这份旧对象不会被别的线程就地改动。这里**刻意不持 _CACHE_LOCK** ——
+    # 遍历 35 万个作品要 0.3~0.5 秒，抱着全局锁会把同期所有请求一起堵住。
+    by_works = {}
+    for a in (CACHE.get("accounts") or {}).values():
+        for w in (a.get("works") or []):
+            d = w.get("date") or ""
+            if len(d) == 10 and d[4] == "-":
+                by_works[d] = by_works.get(d, 0) + 1
+
+    try:
+        by_file = download_db.by_publish_date()
+    except Exception as e:  # noqa: BLE001 —— 体积读不到也要把作品数给出去
+        print("[publish] 体积汇总失败（只给作品数）：%s" % e)
+        by_file = {}
+
+    days = []
+    for d in sorted(set(by_works) | set(by_file)):
+        w = by_works.get(d, 0)
+        f, b = by_file.get(d, (0, 0))
+        if not w and not b:
+            continue
+        days.append({"d": d, "w": w, "f": f, "b": b})
+    val = {
+        "ok": True,
+        "days": days,
+        "total": {"works": sum(x["w"] for x in days),
+                  "files": sum(x["f"] for x in days),
+                  "bytes": sum(x["b"] for x in days)},
+        "first": days[0]["d"] if days else "",
+        "last": days[-1]["d"] if days else "",
+    }
+    with _PUB_LOCK:
+        _PUB_STATS["key"] = key
+        _PUB_STATS["val"] = val
+    return val
+
+
 def _work_key_of(fn, nick):
     """把文件名归一成 (日期, 描述, 图序, 扩展名)：判断「是不是同一条作品」。
 
@@ -5643,6 +5714,14 @@ class Handler(BaseHTTPRequestHandler):
                 "scan": {"running": SCAN_STATE["running"], "done": SCAN_STATE["done"],
                          "total": SCAN_STATE["total"], "phase": SCAN_STATE["phase"]},
             })
+            return
+
+        # 文件管理 → 发布分布（横轴=作品发布日期，柱子=当天作品数，悬停看体积）
+        if path == "/api/files/publish_stats":
+            try:
+                self._send_json(_files_publish_stats())
+            except Exception as e:  # noqa: BLE001
+                self._send_json({"ok": False, "error": str(e)}, 500)
             return
 
         # 抓收藏进度

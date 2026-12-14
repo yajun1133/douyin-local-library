@@ -71,7 +71,8 @@ try {
         + ' ncState, ncRender, ncRenderFilterRows, ncUpdateScopeSum, ncLatestRange,'
         + ' ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml, ncRenderScope,'
         + ' watchBarHtml, WATCH_FREQS, ndMergeItem, afOptions, afVisible, afRowText,'
-        + ' afPutParams, afSentence, watchFixOptions, watchFixVisible };';
+        + ' afPutParams, afSentence, watchFixOptions, watchFixVisible,'
+        + ' filesState, renderFilesTabs, publishSectionHtml, pubSeries, pubShiftDay };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
     console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
@@ -537,6 +538,52 @@ chk('定档作者：开关写「定档」而不是「追更中」',
     wbFix.indexOf('定档</button>') >= 0 && wbFix.indexOf('追更中</button>') < 0,
     wbFix.slice(wbFix.indexOf('watch-switch'), wbFix.indexOf('watch-switch') + 120));
 chk('定档作者的按钮仍在（照样能立刻全扫）', wbFix.indexOf('立即全扫') >= 0, '');
+
+console.log('\n[13] 文件管理：顶部四块 + 发布分布柱状图（2026-11-28）');
+// 90 天假数据，跨 3 个自然月（8/9/10），用来验「按日补齐」和「全部按月聚合」两种口径
+const pd = [];
+for (let i = 0; i < 90; i += 1) {
+    const d = new Date(Date.UTC(2026, 7, 1) + i * 86400000);
+    pd.push({ d: d.toISOString().slice(0, 10), w: 10 + (i % 7), f: 12, b: 1048576 });
+}
+T.filesState.pub = { ok: true, days: pd, total: { works: 5000, files: 6000, bytes: 5e9 },
+    first: pd[0].d, last: pd[pd.length - 1].d };
+T.filesState.pubRange = 30;
+let ph = T.publishSectionHtml();
+chk('四张指标卡', (ph.match(/class="pc-card"/g) || []).length === 4, (ph.match(/class="pc-card"/g) || []).length);
+chk('近 30 天 → 正好 30 根柱子', (ph.match(/class="pc-col"/g) || []).length === 30,
+    (ph.match(/class="pc-col"/g) || []).length);
+chk('带悬停气泡容器', ph.indexOf('id="pcTip"') >= 0 && ph.indexOf('pubHover') >= 0, '');
+chk('口径写明「作品发布的日子」（不是下载日）', ph.indexOf('作品发布的日子') >= 0, '');
+chk('横轴标签最多 12 个（抽稀）', (ph.match(/pc-xlab[\s\S]*?<\/div>/)[0].match(/<span/g) || []).length <= 12,
+    (ph.match(/pc-xlab[\s\S]*?<\/div>/)[0].match(/<span/g) || []).length);
+chk('没有 undefined', ph.indexOf('undefined') < 0, ph.match(/.{20}undefined.{20}/));
+T.filesState.pubRange = 0;
+ph = T.publishSectionHtml();
+chk('全部 → 按月聚合（90 天 = 3 个月）', (ph.match(/class="pc-col"/g) || []).length === 3,
+    (ph.match(/class="pc-col"/g) || []).length);
+T.filesState.pubRange = 30;
+// 区间起点要能从「最后一天」倒推出来（不能依赖本地时区，否则夏令时差一小时会错位）
+chk('日期倒推正确（11-28 往前 29 天 = 10-30）', T.pubShiftDay('2026-11-28', -29) === '2026-10-30',
+    T.pubShiftDay('2026-11-28', -29));
+// 顶部横排 chip：四块都在，角标数字跟着状态走
+T.filesState.rename = new Array(5).fill({ uid: 'u' });
+T.filesState.dup = { items: [], total_files: 3, total_bytes: 1024 };
+T.filesState.recycle = [{}, {}];
+T.filesState.tab = 'chart';
+const tabEl = el();
+const prevGet3 = sandbox.document.getElementById;
+sandbox.document.getElementById = (id) => (id === 'filesTabs' ? tabEl : null);
+T.renderFilesTabs();
+const tabsHtml = tabEl.innerHTML;
+chk('顶部四块横向排列', (tabsHtml.match(/class="files-tab[ "]/g) || []).length === 4,
+    (tabsHtml.match(/class="files-tab[ "]/g) || []).length);
+chk('四块名字齐全（发布分布/改名/重复/回收站）',
+    ['发布分布', '文件夹改名', '重复作品清理', '回收站'].every((t) => tabsHtml.indexOf(t) >= 0), '');
+chk('角标数字跟着状态走（5 位 / 3 份 / 2 批）',
+    tabsHtml.indexOf('5 位') >= 0 && tabsHtml.indexOf('3 份') >= 0 && tabsHtml.indexOf('2 批') >= 0, tabsHtml);
+chk('当前块高亮（chart）', /class="files-tab active" data-tab="chart"/.test(tabsHtml), '');
+sandbox.document.getElementById = prevGet3;
 
 console.log('\n========================');
 if (FAIL.length) {

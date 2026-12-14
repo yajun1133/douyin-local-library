@@ -257,6 +257,7 @@ workKindOf(w)    // 按动图段数归类：1 段 → live_single，≥2 段 →
 | `/api/rescan` | POST | — | **立即**返回 `{ok}`，扫描在后台线程跑，扫完 `load_data(force=True)`；已在扫描时返回 409 `{ok:false, error}`（防重复起扫） |
 | `/api/rescan_status` | GET | — | `{ok, running, phase, done, total, started, finished, error}`，前端 1s 轮询，按钮显示 `🔄 done/total` |
 | `/api/files/overview` | GET | — | 文件管理页一次拉全：`{ok, rename:[{uid,nickname,alias,folder,current,works,target,conflict,problem}], dup:{root,items:[{name,uid,old,files,bytes}],total_files,total_bytes}, scan}`。`rename` = **文件夹名 ≠ 标注昵称**的作者（按作品数倒序，当前 348 位）；`problem` 非空 = 这个名字 Windows 存不了 |
+| `/api/files/publish_stats` | GET | — | 文件管理页默认那块（2026-11-28）**发布分布**：`{ok, days:[{d,w,f,b}], total:{works,files,bytes}, first, last}`。`d`=**作品发布日期**（不是下载日），`w`=当天作品数（来自 data.json 的 `works[].date`，图文一条算 1），`f`/`b`=当天文件数与字节数（来自 `download_log.db` 按**文件名前 10 位**求和 —— 日历目录名就是 DouK 用 create_time 命名的发布日，一条图文的多张图前缀相同，所以按日期求和 = 按作品求和）。2527 天，首次约 0.6~1 秒，按 `(data.json mtime+size, download_log.db mtime+size)` 缓存 |
 | `/api/files/rename` | POST | `{uid, nickname}` | 把该账号文件夹改成 `UID<uid>_<nickname>_发布作品`，并**同步改掉 data.json 里 `works[].files[].rel` 的前缀**（不重扫也能马上播）。校验：非空 / ≤60 字 / 不含 `\/:*?"<>\|` / **不以点或空格结尾**（Win32 会把结尾的点吃掉）/ 目标不存在。返回 `{ok, folder, message}`；写索引失败时带 `need_rescan:true` |
 | `/api/files/rename_batch` | POST | `{all:true}` 或 `{uids:[...]}` | 批量改名：全部改完**只写一次** data.json、只 `load_data` 一次（逐个改每次整份写 72MB，300 个就是 300 次）。返回 `{ok, renamed, failed:[{uid,nickname,error}], message}` |
 | `/api/files/dup_group` | GET | `name`=组目录名 | 按「同一条作品」归并后返回 `{groups:[{key:[日期,描述,图序,扩展名], date, desc, versions:[{kind,file,rel,size,mtime,ext,is_image}], identical, has_current}], total_bytes}`。`versions` 里 `kind=current` 是**新文件夹里正在用的那份**（页面靠它做「保留这份」），`kind=quarantine` 是隔离区副本；`identical` = 两版字节大小相同。`rel` 给缩略图用（视频 `/thumb?path=`，图片当静态媒体）。安全：组名不含路径分隔符、`abspath` 必须在隔离区内 |
@@ -742,6 +743,23 @@ DouK 的 `IMAGE_INDEX = -1` / `VIDEO_INDEX = -1` 就是取最后一份。之前�
 节奏照抄「查发布时间」：3.5 秒/个 ±12% 抖动、每 25 个停 30 秒、连续 8 个「没查到」熔断。单轮上限可选 50 / 200 / 600 / 不限（服务端封顶 600；「不限」= 这一轮跑完为止，可随时停止）。**「查发布时间」在跑时拒绝启动**。全程只读接口，不下载任何东西。
 
 ---
+
+### 8. 📁 文件管理（`#filesView`，2026-11-28 改版）
+
+顶部一排横向 chip 切四块（之前是三段 section 纵向堆着，回收站要滚到底才看得见），默认落在「发布分布」：
+
+| 块 | 内容 | 关键点 |
+|---|---|---|
+| 发布分布 | 4 张指标卡 + 柱状图：横轴=**作品发布日期**，纵轴=当天作品数，悬停出气泡写体积 / 占全库比例 | 范围：近 30 / 90 / 365 天 / 全部（按月聚合，2527 天铺成柱子看不见）。**故意不用下载时间**——补更那天的尖峰（11-25 一天 7300 条）会把日常产能全盖住 |
+| 文件夹改名 | `rename` 候选，可单个改 / 全部改 | 名字以点或空格结尾的 Windows 存不了，这些行 disabled |
+| 重复作品清理 | 隔离区重复副本，逐份比较 / 整组删 | 展开状态存 `filesState.openDup`，切走再切回会重放一次展开 |
+| 回收站 | 按批次恢复 / 彻底删 | 展开状态存 `filesState.openBatch` |
+
+- 数据并行拉三路：`/api/files/overview` + `/api/recycle/list` + `/api/files/publish_stats`。**发布分布单独一路** —— 它挂了不该把改名/回收站一起拖成「读取失败」。
+- 柱状图是**纯 div + CSS**，没有图表库也没有 CDN（项目约定无框架无构建，且这台机器外网不稳）：`.pc-bars` 里每根 `.pc-col` 用 height 百分比，悬停走 `pubHover()`，气泡 `.pc-tip` 绝对定位贴柱子顶。
+- 日期推进用 `pubShiftDay()`（UTC 算），**不能用本地时间**：夏令时那天会差 1 小时，柱子会错位一天。
+- 横轴标签抽稀到 ≤12 个，最后一根（今天）必显示，离前一个太近就把前一个挤掉。
+- 顶部 chip 的角标数字来自 `filesState.rename/dup/recycle`，`renderFilesTabs()` 每次重绘都跟着变。
 
 ## 八、踩坑要点（一条一句；完整过程见归档）
 

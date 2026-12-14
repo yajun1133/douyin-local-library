@@ -10450,12 +10450,20 @@ function ndWatchWidth() {
     ndResizeObs.observe(list);
 }
 
-// ============ 文件管理（2026-10-30 c83）============
-// 两块：① 文件夹改名（让磁盘上的文件夹跟着「你标注的昵称」走）
-//      ② 重复文件清理（改名合并时挑出来的重复副本，按作者删 / 全删）
+// ============ 文件管理（2026-10-30 c83；2026-11-28 改成横排四块）============
+// 四块：① 发布分布（柱状图）② 文件夹改名 ③ 重复作品清理 ④ 回收站
 // 为什么放网页：改名要连带改 data.json 里的作品路径、删文件必须有边界校验，
 // 这些都只能由服务端做，页面只负责选和确认。
-let filesState = { rename: [], dup: null, loaded: false };
+// 2026-11-28 用户要求：「之前的每种功能都整合到最上方横向排列」——原来是三段
+// section 纵向堆着，回收站要滚到底才看得见；现在顶部一排 chip，点谁显示谁，
+// 默认落在「发布分布」。
+let filesState = {
+    rename: [], dup: null, loaded: false,
+    tab: 'chart',      // chart / rename / dup / recycle
+    pub: null,         // /api/files/publish_stats 的结果（只有切到图表才用）
+    pubErr: '',
+    pubRange: 30,      // 30 / 90 / 365 / 0（0 = 全部，按月聚合）
+};
 
 async function openFilesView() {
     forceCloseDetail();
@@ -10479,15 +10487,25 @@ async function refreshFilesView() {
     if (!body) return;
     if (!filesState.loaded) body.innerHTML = '<div class="loading">读取中…</div>';
     try {
-        const [d, rc] = await Promise.all([
+        const [d, rc, pub] = await Promise.all([
             fetch('/api/files/overview').then((r) => r.json()),
             fetch('/api/recycle/list', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
                 .then((r) => r.json()).catch(() => ({ batches: [] })),
+            // 发布分布要扫 35 万个作品（服务端有缓存，首次约 1 秒）——单独一路，
+            // 它挂了也不该把改名/回收站拖成「读取失败」。
+            fetch('/api/files/publish_stats').then((r) => r.json()).catch(() => null),
         ]);
         filesState.rename = d.rename || [];
         filesState.dup = d.dup || { items: [], total_files: 0, total_bytes: 0 };
         filesState.recycle = (rc && rc.batches) || [];
         filesState.recycleSize = (rc && rc.total_size) || 0;
+        if (pub && pub.ok) {
+            filesState.pub = pub;
+            filesState.pubErr = '';
+        } else {
+            filesState.pub = null;
+            filesState.pubErr = (pub && pub.error) || '读取失败';
+        }
         filesState.loaded = true;
         renderFilesView();
     } catch (e) {
@@ -10504,15 +10522,244 @@ function fmtBytes(n) {
 }
 
 function renderFilesView() {
-    const body = document.getElementById('filesBody');
     const sub = document.getElementById('filesViewSub');
-    if (!body) return;
     const rn = filesState.rename || [];
     const dup = filesState.dup || { items: [], total_files: 0, total_bytes: 0 };
-    if (sub) sub.textContent = rn.length || dup.items.length
-        ? '待改名 ' + rn.length + ' 位 · 重复文件 ' + dup.total_files + ' 个（' + fmtBytes(dup.total_bytes) + '）'
-        : '都很干净';
+    const rc = filesState.recycle || [];
+    if (sub) {
+        const bits = [];
+        if (rn.length) bits.push('待改名 ' + rn.length + ' 位');
+        if (dup.total_files) bits.push('重复文件 ' + dup.total_files + ' 份 / ' + fmtBytes(dup.total_bytes));
+        if (rc.length) bits.push('回收站 ' + rc.length + ' 批');
+        sub.textContent = bits.length ? bits.join(' · ') : '都很干净';
+    }
+    renderFilesTabs();
+    const body = document.getElementById('filesBody');
+    if (!body) return;
+    const tab = filesState.tab || 'chart';
+    if (tab === 'rename') {
+        body.innerHTML = fmRenameSectionHtml();
+    } else if (tab === 'dup') {
+        body.innerHTML = fmDupSectionHtml();
+        // 明细是异步拉的，重绘后把原来展开的组再点开一次（和改版前的行为一致）
+        filesState.dupGroups = {};
+        filesState.picks = {};
+        filesState.openDup = filesState.openDup || {};
+        Object.keys(filesState.openDup).forEach((name) => {
+            const row = document.querySelector('#dupList .fm-row[data-name="' + cssName(name) + '"]');
+            if (row) row.querySelector('button').click();
+        });
+        updateDupApplyBtn();
+    } else if (tab === 'recycle') {
+        body.innerHTML = recycleSectionHtml();
+    } else {
+        body.innerHTML = publishSectionHtml();
+    }
+}
 
+// 顶部横向功能条（2026-11-28）：四块平铺，带待处理数量的小角标
+function renderFilesTabs() {
+    const box = document.getElementById('filesTabs');
+    if (!box) return;
+    const rn = (filesState.rename || []).length;
+    const dup = filesState.dup || { total_files: 0 };
+    const rc = (filesState.recycle || []).length;
+    const tabs = [
+        ['chart', '发布分布', ''],
+        ['rename', '文件夹改名', rn ? rn + ' 位' : ''],
+        ['dup', '重复作品清理', dup.total_files ? dup.total_files + ' 份' : ''],
+        ['recycle', '回收站', rc ? rc + ' 批' : ''],
+    ];
+    box.innerHTML = tabs.map(([k, t, n]) => `
+        <button class="files-tab${filesState.tab === k ? ' active' : ''}" data-tab="${k}"
+                onclick="setFilesTab('${k}')">${t}${n ? `<span class="files-tab-n">${escapeHtml(n)}</span>` : ''}</button>`).join('');
+}
+
+function setFilesTab(k) {
+    if (filesState.tab === k) return;
+    filesState.tab = k;
+    renderFilesView();
+}
+
+// ===== 文件管理 → 发布分布（2026-11-28 用户口径）=====
+// 横轴是**作品发布日期**，不是我们下载它的日子。按下载日统计时，补更那天的尖峰
+// （11-25 一天 7300 条）会把日常产能全盖住；按发布日看，每根柱子 = 那天发布、
+// 而且库里确实有的作品，最近几根的高度就是追更当天抓回来的量，除全库作品数就是占比。
+const PUB_RANGES = [
+    [30, '近 30 天'],
+    [90, '近 90 天'],
+    [365, '近 1 年'],
+    [0, '全部（按月）'],
+];
+
+function pubPad2(n) { return (n < 10 ? '0' : '') + n; }
+
+// 日期加减（用 UTC 算，避开本地时区夏令时那种 ±1 小时的坑）
+function pubShiftDay(ds, k) {
+    const p = String(ds).split('-');
+    const t = Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])) + k * 86400000;
+    const d = new Date(t);
+    return d.getUTCFullYear() + '-' + pubPad2(d.getUTCMonth() + 1) + '-' + pubPad2(d.getUTCDate());
+}
+
+// 当前区间的柱子数据：按日补齐（没人发布的日子留一根 0 柱，否则横轴比例失真）；
+// 「全部」时按月聚合——2527 天铺成柱子会细到看不见，也没人读得出哪天是哪天。
+function pubSeries() {
+    const p = filesState.pub;
+    if (!p || !p.days || !p.days.length) return [];
+    const map = {};
+    p.days.forEach((x) => { map[x.d] = x; });
+    const range = Number(filesState.pubRange) || 0;
+    if (!range) {
+        const bym = {};
+        p.days.forEach((x) => {
+            const m = x.d.slice(0, 7);
+            const o = bym[m] || (bym[m] = { d: m, w: 0, f: 0, b: 0 });
+            o.w += x.w; o.f += x.f; o.b += x.b;
+        });
+        return Object.keys(bym).sort().map((m) => bym[m]);
+    }
+    const last = p.days[p.days.length - 1].d;
+    const first = pubShiftDay(last, -(range - 1));
+    const out = [];
+    for (let i = 0; i < range; i += 1) {
+        const k = pubShiftDay(first, i);
+        out.push(map[k] || { d: k, w: 0, f: 0, b: 0 });
+    }
+    return out;
+}
+
+// Y 轴刻度取 1/2/5×10^n，保证网格线落在整数上（柱子高度再按 top 换算）
+function pubNiceStep(v) {
+    const t = Math.max(1, Number(v) || 1) / 4;
+    const mag = Math.pow(10, Math.floor(Math.log10(t)));
+    const r = t / mag;
+    const m = r <= 1 ? 1 : r <= 2 ? 2 : r <= 5 ? 5 : 10;
+    return Math.max(1, m * mag);
+}
+
+function publishSectionHtml() {
+    const head = (inner) => '<div class="settings-section"><div class="settings-title">发布分布'
+        + '<span class="fm-count">按作品发布日期</span></div>' + inner + '</div>';
+    if (!filesState.pub) {
+        return head('<div class="loading">' + (filesState.pubErr
+            ? '读取失败：' + escapeHtml(filesState.pubErr) + ' —— 点右上角「刷新」再试一次'
+            : '读取中…') + '</div>');
+    }
+    const p = filesState.pub;
+    const rows = pubSeries();
+    filesState.pubRows = rows;
+    const n = rows.length;
+    const totalW = (p.total && p.total.works) || 0;
+    const spanW = rows.reduce((s, x) => s + x.w, 0);
+    const spanB = rows.reduce((s, x) => s + x.b, 0);
+    const spanShare = totalW ? (spanW / totalW * 100) : 0;
+    const perDay = n ? spanW / n : 0;
+    const maxW = Math.max(1, ...rows.map((x) => x.w));
+    const step = pubNiceStep(maxW);
+    const top = step * 4;
+    const fmtN = (v) => Math.round(v).toLocaleString('zh-CN');
+
+    // 柱高：按 top 换算百分比；有作品但太矮时给 1% 保底，否则 0.3 GB 的小日子看不见
+    const bars = rows.map((x, i) => {
+        const h = x.w ? Math.max(1, x.w / top * 100) : 0;
+        return `<div class="pc-col" data-i="${i}"><div class="pc-bar${x.w ? '' : ' zero'}" style="height:${h.toFixed(2)}%"></div></div>`;
+    }).join('');
+
+    // 横轴标签抽稀：一根一标会糊成一片，最多 12 个。
+    // 最后一根（今天）总是要显示 —— 它是「追更今天抓到多少」那根，但离前一个标签
+    // 太近时把前一个挤掉，否则「11-19 / 11-28」会叠在一起。
+    const stepLab = Math.max(1, Math.ceil(n / 12));
+    const labIdx = [];
+    for (let i = 0; i < n; i += stepLab) labIdx.push(i);
+    if (labIdx.length > 1 && (n - 1 - labIdx[labIdx.length - 1]) < stepLab * 0.8) labIdx.pop();
+    labIdx.push(n - 1);
+    const labSet = new Set(labIdx);
+    const labelOf = (d) => (d.length === 7 ? d.slice(2).replace('-', '/') : d.slice(5));
+    const xlab = rows.map((x, i) => (labSet.has(i)
+        ? `<span style="left:${((i + 0.5) / n * 100).toFixed(3)}%">${escapeHtml(labelOf(x.d))}</span>`
+        : '')).join('');
+
+    const yaxis = [4, 3, 2, 1, 0].map((k) => '<span>' + fmtN(step * k) + '</span>').join('');
+    const grid = [0, 1, 2, 3].map(() => '<i></i>').join('');
+
+    const ranges = PUB_RANGES.map(([k, t]) => `<button class="pc-range${Number(filesState.pubRange) === k ? ' active' : ''}"
+        onclick="setPubRange(${k})">${t}</button>`).join('');
+
+    return `<div class="settings-section">
+        <div class="settings-title">发布分布
+            <span class="fm-count">${escapeHtml(p.first || '')} ~ ${escapeHtml(p.last || '')}</span></div>
+        <div class="settings-desc">横轴是<b>作品发布的日子</b>（不是我们下载的日子）。每根柱子 = 那天发布、而且库里确实存下来的作品数；
+            <b>最近几根的高度就是追更当天抓回来的量</b>，除以全库作品数就是占比。鼠标放到柱子上看体积。</div>
+        <div class="pc-sum">
+            <div class="pc-card"><div class="pc-card-k">全库作品</div>
+                <div class="pc-card-v">${fmtN(totalW)}</div>
+                <div class="pc-card-s">${n} 天有发布记录</div></div>
+            <div class="pc-card"><div class="pc-card-k">全库体积</div>
+                <div class="pc-card-v">${fmtBytes((p.total && p.total.bytes) || 0)}</div>
+                <div class="pc-card-s">${fmtN((p.total && p.total.files) || 0)} 个文件</div></div>
+            <div class="pc-card"><div class="pc-card-k">这段区间</div>
+                <div class="pc-card-v">${fmtN(spanW)}</div>
+                <div class="pc-card-s">日均 ${fmtN(perDay)} 个 · 占全库 ${spanShare.toFixed(1)}%</div></div>
+            <div class="pc-card"><div class="pc-card-k">这段体积</div>
+                <div class="pc-card-v">${fmtBytes(spanB)}</div>
+                <div class="pc-card-s">平均每作品 ${spanW ? fmtBytes(spanB / spanW) : '—'}</div></div>
+        </div>
+        <div class="pc-toolbar">${ranges}<span class="pc-hint">柱高 = 当天作品数，悬停看体积</span></div>
+        <div class="pc-plot" id="pcPlot">
+            <div class="pc-yaxis">${yaxis}</div>
+            <div class="pc-area">
+                <div class="pc-grid">${grid}</div>
+                <div class="pc-bars" id="pcBars" onmousemove="pubHover(event)" onmouseleave="pubHoverOut()">${bars}</div>
+                <div class="pc-tip hidden" id="pcTip"></div>
+            </div>
+        </div>
+        <div class="pc-xlab">${xlab}</div>
+    </div>`;
+}
+
+function setPubRange(k) {
+    filesState.pubRange = Number(k) || 0;
+    renderFilesView();
+}
+
+// 悬停：贴着柱子顶出一个小气泡，写清「几个作品 / 多大 / 占全库多少」
+function pubHover(e) {
+    const bars = document.getElementById('pcBars');
+    const tip = document.getElementById('pcTip');
+    if (!bars || !tip) return;
+    const col = e && e.target && e.target.closest ? e.target.closest('.pc-col') : null;
+    if (!col) { pubHoverOut(); return; }
+    const rows = filesState.pubRows || [];
+    const x = rows[Number(col.dataset.i)];
+    if (!x) return;
+    const totalW = (filesState.pub && filesState.pub.total && filesState.pub.total.works) || 0;
+    const share = totalW ? (x.w / totalW * 100) : 0;
+    bars.querySelectorAll('.pc-col.on').forEach((c) => c.classList.remove('on'));
+    col.classList.add('on');
+    tip.innerHTML = '<b>' + escapeHtml(x.d) + '</b>'
+        + '<div>' + Math.round(x.w).toLocaleString('zh-CN') + ' 个作品 · ' + fmtBytes(x.b) + '</div>'
+        + '<div class="pc-tip-s">占全库 ' + share.toFixed(2) + '%'
+        + (x.f ? ' · ' + x.f + ' 个文件' : '') + '</div>';
+    tip.classList.remove('hidden');
+    const bar = col.firstElementChild || col;
+    const cr = bar.getBoundingClientRect();
+    const ar = bars.getBoundingClientRect();
+    const left = cr.left - ar.left + cr.width / 2;
+    tip.style.left = Math.max(30, Math.min(ar.width - 30, left)) + 'px';
+    tip.style.top = Math.max(0, cr.top - ar.top - 8) + 'px';
+}
+
+function pubHoverOut() {
+    const tip = document.getElementById('pcTip');
+    const bars = document.getElementById('pcBars');
+    if (tip) tip.classList.add('hidden');
+    if (bars) bars.querySelectorAll('.pc-col.on').forEach((c) => c.classList.remove('on'));
+}
+
+// ===== 文件夹改名（原「文件管理」上半段，2026-11-28 拆成独立一块）=====
+function fmRenameSectionHtml() {
+    const rn = filesState.rename || [];
     const renameRows = rn.length ? rn.map((a) => `
         <div class="fm-row" data-uid="${escapeHtml(a.uid)}" data-text="${escapeHtml((a.nickname + ' ' + a.current).toLowerCase())}">
             <div class="fm-main">
@@ -10527,6 +10774,26 @@ function renderFilesView() {
         </div>`).join('')
         : '<div class="fm-empty">✓ 所有文件夹名都和你标注的昵称一致，没有要改的。</div>';
 
+    const runnable = rn.filter((a) => !a.conflict && !a.problem).length;
+
+    return `
+        <div class="settings-section">
+            <div class="settings-title">文件夹改名：让文件夹跟着你标注的昵称走
+                <span class="fm-count">${rn.length} 位待改</span></div>
+            <div class="settings-desc">这些作者的<b>文件夹名</b>和<b>你标注的昵称</b>不一致（改过名但没再下载，文件夹还挂着旧名）。
+                改完会同步索引，网页里照常能播，不用重新扫描。结尾带点/空格的名字 Windows 存不了，这些行是灰的。</div>
+            <div class="fm-tools">
+                <input id="fmFilter" class="fm-input fm-filter" placeholder="搜昵称 / 文件夹名…" oninput="filterFileRows()">
+                <span class="fm-num">可改 ${runnable} 位</span>
+                <button class="btn btn-mini" onclick="renameAllCandidates()" ${runnable ? '' : 'disabled'}>全部改名</button>
+            </div>
+            <div class="fm-list" id="fmRenameList">${renameRows}</div>
+        </div>`;
+}
+
+// ===== 重复作品清理（原「文件管理」下半段）=====
+function fmDupSectionHtml() {
+    const dup = filesState.dup || { items: [], total_files: 0, total_bytes: 0 };
     const dupRows = dup.items.length ? dup.items.map((it, i) => `
         <div class="fm-row" data-name="${escapeHtml(it.name)}">
             <div class="fm-main">
@@ -10540,21 +10807,7 @@ function renderFilesView() {
         <div class="fm-panel hidden" id="fp_${i}" data-name="${escapeHtml(it.name)}"></div>`).join('')
         : '<div class="fm-empty">✓ 没有待清理的重复文件。</div>';
 
-    const runnable = rn.filter((a) => !a.conflict && !a.problem).length;
-
-    body.innerHTML = `
-        <div class="settings-section">
-            <div class="settings-title">文件夹改名：让文件夹跟着你标注的昵称走
-                <span class="fm-count">${rn.length} 位待改</span></div>
-            <div class="settings-desc">这些作者的<b>文件夹名</b>和<b>你标注的昵称</b>不一致（改过名但没再下载，文件夹还挂着旧名）。
-                改完会同步索引，网页里照常能播，不用重新扫描。结尾带点/空格的名字 Windows 存不了，这些行是灰的。</div>
-            <div class="fm-tools">
-                <input id="fmFilter" class="fm-input fm-filter" placeholder="搜昵称 / 文件夹名…" oninput="filterFileRows()">
-                <span class="fm-num">可改 ${runnable} 位</span>
-                <button class="btn btn-mini" onclick="renameAllCandidates()" ${runnable ? '' : 'disabled'}>全部改名</button>
-            </div>
-            <div class="fm-list" id="fmRenameList">${renameRows}</div>
-        </div>
+    return `
         <div class="settings-section">
             <div class="dm-head">
                 <div class="dm-head-main">
@@ -10577,16 +10830,7 @@ function renderFilesView() {
                 <span class="fm-num">共 ${dup.items.length} 组 / ${dup.total_files} 个文件 / ${fmtBytes(dup.total_bytes)}</span>
                 <button class="btn btn-mini fm-del" onclick="deleteAllDups(${dup.total_files}, ${dup.total_bytes})">全部删除（不比较）</button>
             </div>` : ''}
-        </div>
-        ${recycleSectionHtml()}`;
-    filesState.dupGroups = {};
-    filesState.picks = {};
-    filesState.openDup = filesState.openDup || {};
-    Object.keys(filesState.openDup).forEach((name) => {
-        const row = document.querySelector('#dupList .fm-row[data-name="' + cssName(name) + '"]');
-        if (row) row.querySelector('button').click();
-    });
-    updateDupApplyBtn();
+        </div>`;
 }
 
 // ===== 回收站：删掉的作品都在这儿，可以整批恢复或彻底删 =====

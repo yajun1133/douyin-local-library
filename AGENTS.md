@@ -128,11 +128,13 @@ curl -s --noproxy 127.0.0.1 -X POST http://127.0.0.1:8723/api/watch \
 
 ### 2.5 界面验证（别靠肉眼估）
 
-`.workbuddy/shot_size.py` 走 CDP 驱动真浏览器，可指定视口并回传 JS 结果。
+`browser/tools/cdp_shot.py` 走 CDP 驱动真浏览器，可指定视口并回传 JS 结果。
+**只用标准库**（WS 帧自己编解码），不装任何包就能跑 —— 老脚本 `.workbuddy/shot_size.py`
+依赖 `websocket-client`，2026-11-28 就因为这个包缺失整条验证链路瘫掉，现在只当备选。
 
 ```bash
-# 第二参数是 JS 本体，必须包成 IIFE（裸 return 会 SyntaxError）
-"$PY" .workbuddy/shot_size.py "http://127.0.0.1:8723/" \
+# 第二参数是 JS 本体，必须包成 IIFE（裸 return 会 SyntaxError）；返回 Promise 会自动 await
+SHOT_W=1600 SHOT_H=980 "$PY" tools/cdp_shot.py "http://127.0.0.1:8723/" \
   "(function(){var r=document.querySelector('.detail-grid').getBoundingClientRect();return JSON.stringify({w:r.width});})()" \
   out.png openAuthor
 ```

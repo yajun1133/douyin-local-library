@@ -231,6 +231,7 @@ browser/
 | `restore_backup.py` | 从 `backup/` 恢复 `user_data.json` |
 | `secuid_check.py` | 体检：找出 sec_uid 指向了别人的账号 |
 | `bump_version.py` | 一处改版本号，`index.html` 两处 `?v=` 同步 |
+| `cdp_shot.py` | **界面自测用的无头截图**（2026-11-28 加）：标准库手写 WebSocket，**不依赖 websocket-client**；启动 Edge → 打开页面 → 跑一段 JS → 截图 → 关。用法见 `PROJECT.md` 九·3 |
 | `legacy/` | 历史脚本，**归归档不维护** |
 
 ---

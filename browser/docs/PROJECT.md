@@ -881,15 +881,18 @@ curl -s --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/meta"
 
 ### 3. 截图 + 量尺寸（最有用的一步）
 
-`.workbuddy/` 下三个脚本，都走 CDP 驱动真浏览器，跑完会打印 `JS 结果:`（脚本里 `return` 的字符串）。
+**首选 `browser/tools/cdp_shot.py`**（在库里，只用标准库）；`.workbuddy/` 下还有三个老脚本做备选，
+它们 `import websocket`（websocket-client）—— 2026-11-28 两个解释器都没装这个包，直接 ModuleNotFoundError，
+所以才补了这个零依赖版本。都走 CDP 驱动真浏览器，跑完会打印 `JS 结果:`（脚本里 `return` 的字符串）。
 
 > 前提：本机 Chrome / Edge 都是装着的，缺的从来不是浏览器。**只要「启动 + 跑 JS + 截图 + 关闭」在同一条命令里**（sandbox 会在命令结束时杀掉子进程），就能驱动真浏览器。
 
 | 脚本 | 用途 | 用法 |
 |---|---|---|
-| `shot_size.py` | **指定 CSS 视口宽高**，可局部放大 | `SHOT_W=1700 SHOT_H=959 [SHOT_CLIP="x,y,w,h,倍"] python shot_size.py <url> <JS代码> <out.png> [等待函数]` |
-| `shot2.py` | 固定 1500 宽整页截图 | `python shot2.py <url> <JS代码> <out.png>` |
-| `shot_zoom.py` | 按缩放比例截图 | `SHOT_ZOOM=1.1 python shot_zoom.py <url> <JS代码> <out.png>` |
+| **`tools/cdp_shot.py`** | **零依赖（标准库手写 WS）**，指定 CSS 视口，可局部放大 | `SHOT_W=1600 SHOT_H=980 [SHOT_CLIP="x,y,w,h,倍"] [SHOT_BROWSER=exe] python tools/cdp_shot.py <url> [JS代码] [out.png] [等待函数]` |
+| `.workbuddy/shot_size.py` | 同上，但依赖 websocket-client（3.13 已装 1.9.2） | `SHOT_W=1700 SHOT_H=959 python shot_size.py <url> <JS代码> <out.png> [等待函数]` |
+| `.workbuddy/shot2.py` | 固定 1500 宽整页截图 | `python shot2.py <url> <JS代码> <out.png>` |
+| `.workbuddy/shot_zoom.py` | 按缩放比例截图 | `SHOT_ZOOM=1.1 python shot_zoom.py <url> <JS代码> <out.png>` |
 
 ⚠️ 第二个参数是 **JS 代码本身**，不是文件路径 —— 文件要用 `JS="$(cat x.js)"` 传进去。
 🚨 **JS 必须包成 IIFE**：`Runtime.evaluate` 执行的是表达式，裸 `return` 会报 `SyntaxError: Illegal return statement`。正确写法：

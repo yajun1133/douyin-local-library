@@ -186,6 +186,11 @@ function markDirtyFields(uid, fields) {
 
 // ===== 初始化 =====
 async function init() {
+    // 2026-11-28 用户要求：打开端口先看仪表盘，不再先给「全部作者」。
+    // 必须在拉数据**之前**就切视图，否则作者列表的空壳会先闪一下再被盖掉。
+    // #author=xxx / #watch 这些直达地址仍走原来那几个分支。
+    const wantDash = !/^#author=\d+/.test(location.hash) && location.hash !== '#watch';
+    if (wantDash) openDashboardView();
     try {
         // 只加载轻量的 user_data.json 和 meta，绝不加载 63MB data.json
         // ⚠️ user_data 加载失败必须直接失败，不能吞掉：state.userData 若是空对象，
@@ -265,6 +270,14 @@ async function init() {
         document.getElementById('statInfo').textContent = '加载失败，请确认已运行扫描';
         document.getElementById('authorGrid').innerHTML =
             '<div class="loading">数据加载失败：请先双击「start-browser.bat」或运行 scanner.py</div>';
+        // 默认落在仪表盘时，作者列表那块是隐藏的 —— 错误也要在仪表盘上说一声
+        const dashBody = document.getElementById('dashBody');
+        if (dashBody) {
+            dashBody.innerHTML = '<div class="dash-card"><div class="dash-head"><div class="dash-head-text">'
+                + '<h3 class="dash-title">作品发布分布</h3>'
+                + '<p class="dash-sub">数据加载失败：请先双击「start-browser.bat」或运行 scanner.py</p>'
+                + '</div></div></div>';
+        }
     }
 }
 
@@ -1633,6 +1646,19 @@ function backToList() {
         const ebw = document.getElementById('exportBtn');
         if (ebw) ebw.classList.add('hidden');
         state.listScrollTop = state.viewScroll['watch'] || 0;
+    } else if (state.returnView === 'dashboard') {
+        // 2026-11-28 新增仪表盘：它现在不打开详情，但 returnView 分支必须齐全 ——
+        // 少这一支的话，以后仪表盘里加了「点柱子看作品」会一律退回作者列表。
+        targetViewId = 'dashView';
+        hideAllViews();
+        document.getElementById('dashView').classList.remove('hidden');
+        state.view = 'dashboard';
+        state.returnView = 'dashboard';
+        clearSideActive();
+        document.querySelectorAll('#featureList .side-item').forEach(i => i.classList.toggle('active', i.dataset.action === 'dashboard'));
+        const ebd = document.getElementById('exportBtn');
+        if (ebd) ebd.classList.add('hidden');
+        state.listScrollTop = state.viewScroll['dashboard'] || 0;
     } else {
         hideAllViews();
         document.getElementById('authorView').classList.remove('hidden');
@@ -7225,7 +7251,8 @@ function bindEvents() {
         featureList.addEventListener('click', (e) => {
             const item = e.target.closest('.side-item');
             if (!item) return;
-            if (item.dataset.action === 'batchProfile') batchFetchProfiles();
+            if (item.dataset.action === 'dashboard') openDashboardView();
+            else if (item.dataset.action === 'batchProfile') batchFetchProfiles();
             else if (item.dataset.action === 'fetchFavorites') openFavoritesView();
             else if (item.dataset.action === 'exportAuthors') openExportView();
             else if (item.dataset.action === 'newDownloads') openNewDownloadsView();
@@ -7478,7 +7505,7 @@ function blReasonsHtml(r) {
 // 隐藏所有「整页视图」（作者列表 / 大小号 / 黑名单 / 缓存 / 收藏 / 导出 / 设置 / 批量）。
 // 详情页 detailView 是另一套，不在这里管（由 openAuthor/closeDetail 单独控制）。
 function hideAllViews() {
-    ['authorView', 'altView', 'blacklistView', 'favoritesView', 'exportView', 'settingsView', 'newView', 'filesView', 'batchView', 'watchView']
+    ['authorView', 'dashView', 'altView', 'blacklistView', 'favoritesView', 'exportView', 'settingsView', 'newView', 'filesView', 'batchView', 'watchView']
         .forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.classList.add('hidden');
@@ -10450,19 +10477,16 @@ function ndWatchWidth() {
     ndResizeObs.observe(list);
 }
 
-// ============ 文件管理（2026-10-30 c83；2026-11-28 改成横排四块）============
-// 四块：① 发布分布（柱状图）② 文件夹改名 ③ 重复作品清理 ④ 回收站
+// ============ 文件管理（2026-10-30 c83；2026-11-28 改成横排三块）============
+// 三块：① 文件夹改名 ② 重复作品清理 ③ 回收站
 // 为什么放网页：改名要连带改 data.json 里的作品路径、删文件必须有边界校验，
 // 这些都只能由服务端做，页面只负责选和确认。
 // 2026-11-28 用户要求：「之前的每种功能都整合到最上方横向排列」——原来是三段
-// section 纵向堆着，回收站要滚到底才看得见；现在顶部一排 chip，点谁显示谁，
-// 默认落在「发布分布」。
+// section 纵向堆着，回收站要滚到底才看得见；现在顶部一排 chip，点谁显示谁。
+// 同一天又把「发布分布」柱状图挪去了左侧新增的「仪表盘」（那是总览，不属于文件管理）。
 let filesState = {
     rename: [], dup: null, loaded: false,
-    tab: 'chart',      // chart / rename / dup / recycle
-    pub: null,         // /api/files/publish_stats 的结果（只有切到图表才用）
-    pubErr: '',
-    pubRange: 30,      // 30 / 90 / 365 / 0（0 = 全部，按月聚合）
+    tab: 'rename',     // rename / dup / recycle
 };
 
 async function openFilesView() {
@@ -10487,25 +10511,15 @@ async function refreshFilesView() {
     if (!body) return;
     if (!filesState.loaded) body.innerHTML = '<div class="loading">读取中…</div>';
     try {
-        const [d, rc, pub] = await Promise.all([
+        const [d, rc] = await Promise.all([
             fetch('/api/files/overview').then((r) => r.json()),
             fetch('/api/recycle/list', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
                 .then((r) => r.json()).catch(() => ({ batches: [] })),
-            // 发布分布要扫 35 万个作品（服务端有缓存，首次约 1 秒）——单独一路，
-            // 它挂了也不该把改名/回收站拖成「读取失败」。
-            fetch('/api/files/publish_stats').then((r) => r.json()).catch(() => null),
         ]);
         filesState.rename = d.rename || [];
         filesState.dup = d.dup || { items: [], total_files: 0, total_bytes: 0 };
         filesState.recycle = (rc && rc.batches) || [];
         filesState.recycleSize = (rc && rc.total_size) || 0;
-        if (pub && pub.ok) {
-            filesState.pub = pub;
-            filesState.pubErr = '';
-        } else {
-            filesState.pub = null;
-            filesState.pubErr = (pub && pub.error) || '读取失败';
-        }
         filesState.loaded = true;
         renderFilesView();
     } catch (e) {
@@ -10536,10 +10550,8 @@ function renderFilesView() {
     renderFilesTabs();
     const body = document.getElementById('filesBody');
     if (!body) return;
-    const tab = filesState.tab || 'chart';
-    if (tab === 'rename') {
-        body.innerHTML = fmRenameSectionHtml();
-    } else if (tab === 'dup') {
+    const tab = filesState.tab || 'rename';
+    if (tab === 'dup') {
         body.innerHTML = fmDupSectionHtml();
         // 明细是异步拉的，重绘后把原来展开的组再点开一次（和改版前的行为一致）
         filesState.dupGroups = {};
@@ -10553,11 +10565,11 @@ function renderFilesView() {
     } else if (tab === 'recycle') {
         body.innerHTML = recycleSectionHtml();
     } else {
-        body.innerHTML = publishSectionHtml();
+        body.innerHTML = fmRenameSectionHtml();
     }
 }
 
-// 顶部横向功能条（2026-11-28）：四块平铺，带待处理数量的小角标
+// 顶部横向功能条（2026-11-28）：三块平铺，带待处理数量的小角标
 function renderFilesTabs() {
     const box = document.getElementById('filesTabs');
     if (!box) return;
@@ -10565,7 +10577,6 @@ function renderFilesTabs() {
     const dup = filesState.dup || { total_files: 0 };
     const rc = (filesState.recycle || []).length;
     const tabs = [
-        ['chart', '发布分布', ''],
         ['rename', '文件夹改名', rn ? rn + ' 位' : ''],
         ['dup', '重复作品清理', dup.total_files ? dup.total_files + ' 份' : ''],
         ['recycle', '回收站', rc ? rc + ' 批' : ''],
@@ -10585,31 +10596,40 @@ function setFilesTab(k) {
 // 横轴是**作品发布日期**，不是我们下载它的日子。按下载日统计时，补更那天的尖峰
 // （11-25 一天 7300 条）会把日常产能全盖住；按发布日看，每根柱子 = 那天发布、
 // 而且库里确实有的作品，最近几根的高度就是追更当天抓回来的量，除全库作品数就是占比。
-const PUB_RANGES = [
+// ===== 仪表盘：作品发布分布（2026-11-28 从「文件管理」挪过来并重做视觉）=====
+// 口径：横轴是**作品发布日期**，不是我们下载它的日子。按下载日统计时，补更那天的尖峰
+// （11-25 一天 7300 条）会把日常产能全盖住；按发布日看，柱子高度就是那天入库的新作品，
+// 最近几根的高度 = 追更当天抓回来的量。
+// 视觉照用户给的参考图：白卡片 + 大标题 + 灰色副标题 + 一条浅分隔线 + **没有纵轴刻度也没有
+// 网格线**的纯柱子 + 底部只留三个日期（起点/中点/终点）。
+const DASH_RANGES = [
     [30, '近 30 天'],
     [90, '近 90 天'],
     [365, '近 1 年'],
-    [0, '全部（按月）'],
+    [0, '全部'],
 ];
 
-function pubPad2(n) { return (n < 10 ? '0' : '') + n; }
+// 仪表盘自己的状态：和 filesState 独立（文件管理页不再管图表）
+let dashState = { data: null, err: '', range: 30, rows: [] };
+
+function dashPad2(n) { return (n < 10 ? '0' : '') + n; }
 
 // 日期加减（用 UTC 算，避开本地时区夏令时那种 ±1 小时的坑）
-function pubShiftDay(ds, k) {
+function dashShiftDay(ds, k) {
     const p = String(ds).split('-');
     const t = Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])) + k * 86400000;
     const d = new Date(t);
-    return d.getUTCFullYear() + '-' + pubPad2(d.getUTCMonth() + 1) + '-' + pubPad2(d.getUTCDate());
+    return d.getUTCFullYear() + '-' + dashPad2(d.getUTCMonth() + 1) + '-' + dashPad2(d.getUTCDate());
 }
 
 // 当前区间的柱子数据：按日补齐（没人发布的日子留一根 0 柱，否则横轴比例失真）；
 // 「全部」时按月聚合——2527 天铺成柱子会细到看不见，也没人读得出哪天是哪天。
-function pubSeries() {
-    const p = filesState.pub;
+function dashSeries() {
+    const p = dashState.data;
     if (!p || !p.days || !p.days.length) return [];
     const map = {};
     p.days.forEach((x) => { map[x.d] = x; });
-    const range = Number(filesState.pubRange) || 0;
+    const range = Number(dashState.range) || 0;
     if (!range) {
         const bym = {};
         p.days.forEach((x) => {
@@ -10620,141 +10640,167 @@ function pubSeries() {
         return Object.keys(bym).sort().map((m) => bym[m]);
     }
     const last = p.days[p.days.length - 1].d;
-    const first = pubShiftDay(last, -(range - 1));
+    const first = dashShiftDay(last, -(range - 1));
     const out = [];
     for (let i = 0; i < range; i += 1) {
-        const k = pubShiftDay(first, i);
+        const k = dashShiftDay(first, i);
         out.push(map[k] || { d: k, w: 0, f: 0, b: 0 });
     }
     return out;
 }
 
-// Y 轴刻度取 1/2/5×10^n，保证网格线落在整数上（柱子高度再按 top 换算）
-function pubNiceStep(v) {
-    const t = Math.max(1, Number(v) || 1) / 4;
-    const mag = Math.pow(10, Math.floor(Math.log10(t)));
-    const r = t / mag;
-    const m = r <= 1 ? 1 : r <= 2 ? 2 : r <= 5 ? 5 : 10;
-    return Math.max(1, m * mag);
+function dashFmt(n) { return Math.round(Number(n) || 0).toLocaleString('zh-CN'); }
+
+async function refreshDashboard() {
+    const body = document.getElementById('dashBody');
+    if (!body) return;
+    if (!dashState.data) body.innerHTML = dashViewHtml();
+    try {
+        const d = await fetch('/api/files/publish_stats').then((r) => r.json());
+        if (d && d.ok) {
+            dashState.data = d;
+            dashState.err = '';
+        } else {
+            dashState.data = null;
+            dashState.err = (d && d.error) || '接口没返回数据';
+        }
+    } catch (e) {
+        dashState.data = null;
+        dashState.err = e.message || '网络错误';
+    }
+    renderDashboard();
 }
 
-function publishSectionHtml() {
-    const head = (inner) => '<div class="settings-section"><div class="settings-title">发布分布'
-        + '<span class="fm-count">按作品发布日期</span></div>' + inner + '</div>';
-    if (!filesState.pub) {
-        return head('<div class="loading">' + (filesState.pubErr
-            ? '读取失败：' + escapeHtml(filesState.pubErr) + ' —— 点右上角「刷新」再试一次'
-            : '读取中…') + '</div>');
+function renderDashboard() {
+    const body = document.getElementById('dashBody');
+    if (!body) return;
+    body.innerHTML = dashViewHtml();
+    const sub = document.getElementById('dashSub');
+    if (sub) {
+        const p = dashState.data;
+        sub.textContent = (p && p.total) ? (dashFmt(p.total.works) + ' 个作品 · ' + fmtBytes(p.total.bytes)) : '';
     }
-    const p = filesState.pub;
-    const rows = pubSeries();
-    filesState.pubRows = rows;
+}
+
+async function openDashboardView() {
+    forceCloseDetail();
+    rememberViewScroll();
+    state.view = 'dashboard';
+    state.returnView = 'dashboard';
+    hideAllViews();
+    const view = document.getElementById('dashView');
+    if (view) view.classList.remove('hidden');
+    animateViewEnter('dashView', 'neutral');
+    clearSideActive();
+    document.querySelectorAll('#featureList .side-item').forEach((i) => i.classList.toggle('active', i.dataset.action === 'dashboard'));
+    const eb = document.getElementById('exportBtn');
+    if (eb) eb.classList.add('hidden');
+    restoreViewScroll('dashboard');
+    await refreshDashboard();
+}
+
+function setDashRange(k) {
+    dashState.range = Number(k) || 0;
+    renderDashboard();
+}
+
+// 参考图里只有三个日期（起点 / 中点 / 终点），居中铺在底部
+function dashViewHtml() {
+    const st = dashState;
+    if (!st.data) {
+        return `<div class="dash-card">
+            <div class="dash-head"><div class="dash-head-text">
+                <h3 class="dash-title">作品发布分布</h3>
+                <p class="dash-sub">${st.err ? '读取失败：' + escapeHtml(st.err) + '（点右上角刷新重试）' : '读取中…'}</p>
+            </div></div></div>`;
+    }
+    const p = st.data;
+    const rows = dashSeries();
+    st.rows = rows;
     const n = rows.length;
     const totalW = (p.total && p.total.works) || 0;
+    const totalB = (p.total && p.total.bytes) || 0;
     const spanW = rows.reduce((s, x) => s + x.w, 0);
     const spanB = rows.reduce((s, x) => s + x.b, 0);
-    const spanShare = totalW ? (spanW / totalW * 100) : 0;
     const perDay = n ? spanW / n : 0;
-    const maxW = Math.max(1, ...rows.map((x) => x.w));
-    const step = pubNiceStep(maxW);
-    const top = step * 4;
-    const fmtN = (v) => Math.round(v).toLocaleString('zh-CN');
+    const share = totalW ? (spanW / totalW * 100) : 0;
+    // 参考图没有纵轴刻度，柱子高度只能按「区间最大值」归一化
+    const max = Math.max(1, ...rows.map((x) => x.w));
 
-    // 柱高：按 top 换算百分比；有作品但太矮时给 1% 保底，否则 0.3 GB 的小日子看不见
+    // 柱子用 **SVG** 画，不用 flex。CSS 的 flex:1 1 0 / 1fr 在 30、90 根这种数量下
+    // 会按设备像素舍入，每根宽窄差 1px、间距跟着不齐（2026-11-28 用户指出的就是这个）。
+    // SVG 里所有柱子的 x/width 都是同一个 viewBox 里的比例，整体等比缩放，
+    // 所以不管容器多宽、柱子多少根，**宽度和间距都严格相等**。
+    const VW = 1000;
+    const VH = 240;
+    const slot = n ? VW / n : VW;
+    const bw = slot * 0.62;             // 柱宽占槽 62%，剩下 38% 就是等距的空隙
     const bars = rows.map((x, i) => {
-        const h = x.w ? Math.max(1, x.w / top * 100) : 0;
-        return `<div class="pc-col" data-i="${i}"><div class="pc-bar${x.w ? '' : ' zero'}" style="height:${h.toFixed(2)}%"></div></div>`;
+        const h = max ? (x.w / max) * VH : 0;
+        const x0 = i * slot + (slot - bw) / 2;
+        return `<rect data-i="${i}" x="${x0.toFixed(3)}" y="${(VH - h).toFixed(3)}"`
+            + ` width="${bw.toFixed(3)}" height="${h.toFixed(3)}"></rect>`;
     }).join('');
 
-    // 横轴标签抽稀：一根一标会糊成一片，最多 12 个。
-    // 最后一根（今天）总是要显示 —— 它是「追更今天抓到多少」那根，但离前一个标签
-    // 太近时把前一个挤掉，否则「11-19 / 11-28」会叠在一起。
-    const stepLab = Math.max(1, Math.ceil(n / 12));
-    const labIdx = [];
-    for (let i = 0; i < n; i += stepLab) labIdx.push(i);
-    if (labIdx.length > 1 && (n - 1 - labIdx[labIdx.length - 1]) < stepLab * 0.8) labIdx.pop();
-    labIdx.push(n - 1);
-    const labSet = new Set(labIdx);
-    const labelOf = (d) => (d.length === 7 ? d.slice(2).replace('-', '/') : d.slice(5));
-    const xlab = rows.map((x, i) => (labSet.has(i)
-        ? `<span style="left:${((i + 0.5) / n * 100).toFixed(3)}%">${escapeHtml(labelOf(x.d))}</span>`
-        : '')).join('');
+    const labIdx = n >= 3 ? [0, Math.floor((n - 1) / 2), n - 1] : rows.map((_, i) => i);
+    const labs = labIdx.map((i) => '<span>' + escapeHtml(rows[i].d) + '</span>').join('');
 
-    const yaxis = [4, 3, 2, 1, 0].map((k) => '<span>' + fmtN(step * k) + '</span>').join('');
-    const grid = [0, 1, 2, 3].map(() => '<i></i>').join('');
+    const ranges = DASH_RANGES.map(([k, t]) => `<button class="dash-range${Number(st.range) === k ? ' active' : ''}"
+        onclick="setDashRange(${k})">${t}</button>`).join('');
 
-    const ranges = PUB_RANGES.map(([k, t]) => `<button class="pc-range${Number(filesState.pubRange) === k ? ' active' : ''}"
-        onclick="setPubRange(${k})">${t}</button>`).join('');
-
-    return `<div class="settings-section">
-        <div class="settings-title">发布分布
-            <span class="fm-count">${escapeHtml(p.first || '')} ~ ${escapeHtml(p.last || '')}</span></div>
-        <div class="settings-desc">横轴是<b>作品发布的日子</b>（不是我们下载的日子）。每根柱子 = 那天发布、而且库里确实存下来的作品数；
-            <b>最近几根的高度就是追更当天抓回来的量</b>，除以全库作品数就是占比。鼠标放到柱子上看体积。</div>
-        <div class="pc-sum">
-            <div class="pc-card"><div class="pc-card-k">全库作品</div>
-                <div class="pc-card-v">${fmtN(totalW)}</div>
-                <div class="pc-card-s">${n} 天有发布记录</div></div>
-            <div class="pc-card"><div class="pc-card-k">全库体积</div>
-                <div class="pc-card-v">${fmtBytes((p.total && p.total.bytes) || 0)}</div>
-                <div class="pc-card-s">${fmtN((p.total && p.total.files) || 0)} 个文件</div></div>
-            <div class="pc-card"><div class="pc-card-k">这段区间</div>
-                <div class="pc-card-v">${fmtN(spanW)}</div>
-                <div class="pc-card-s">日均 ${fmtN(perDay)} 个 · 占全库 ${spanShare.toFixed(1)}%</div></div>
-            <div class="pc-card"><div class="pc-card-k">这段体积</div>
-                <div class="pc-card-v">${fmtBytes(spanB)}</div>
-                <div class="pc-card-s">平均每作品 ${spanW ? fmtBytes(spanB / spanW) : '—'}</div></div>
-        </div>
-        <div class="pc-toolbar">${ranges}<span class="pc-hint">柱高 = 当天作品数，悬停看体积</span></div>
-        <div class="pc-plot" id="pcPlot">
-            <div class="pc-yaxis">${yaxis}</div>
-            <div class="pc-area">
-                <div class="pc-grid">${grid}</div>
-                <div class="pc-bars" id="pcBars" onmousemove="pubHover(event)" onmouseleave="pubHoverOut()">${bars}</div>
-                <div class="pc-tip hidden" id="pcTip"></div>
+    return `<div class="dash-card">
+        <div class="dash-head">
+            <div class="dash-head-text">
+                <h3 class="dash-title">作品发布分布</h3>
+                <p class="dash-sub">每天发布的作品数 · ${escapeHtml(p.first || '')} 至 ${escapeHtml(p.last || '')}</p>
             </div>
+            <div class="dash-ranges">${ranges}</div>
         </div>
-        <div class="pc-xlab">${xlab}</div>
-    </div>`;
+        <div class="dash-divider"></div>
+        <div class="dash-plot">
+            <svg class="dash-svg" id="dashSvg" viewBox="0 0 ${VW} ${VH}" preserveAspectRatio="none"
+                 onmousemove="dashHover(event)" onmouseleave="dashHoverOut()">${bars}</svg>
+            <div class="dash-tip hidden" id="dashTip"></div>
+        </div>
+        <div class="dash-x">${labs}</div>
+    </div>
+    <div class="dash-metrics">
+        <div class="dash-metric"><div class="dash-mv">${dashFmt(totalW)}</div><div class="dash-mk">全库作品</div></div>
+        <div class="dash-metric"><div class="dash-mv">${fmtBytes(totalB)}</div><div class="dash-mk">全库体积</div></div>
+        <div class="dash-metric"><div class="dash-mv">${dashFmt(spanW)}</div><div class="dash-mk">这段区间 · 日均 ${dashFmt(perDay)} 个</div></div>
+        <div class="dash-metric"><div class="dash-mv">${fmtBytes(spanB)}</div><div class="dash-mk">这段体积 · 占全库 ${share.toFixed(1)}%</div></div>
+    </div>
+    <p class="dash-foot">横轴是<b>作品发布的日子</b>，不是我们下载的日子 —— 每根柱子 = 那天发布、并且已经存进库的作品，
+        最近几根的高度就是追更当天的收获。鼠标放到柱子上看体积。</p>`;
 }
 
-function setPubRange(k) {
-    filesState.pubRange = Number(k) || 0;
-    renderFilesView();
-}
-
-// 悬停：贴着柱子顶出一个小气泡，写清「几个作品 / 多大 / 占全库多少」
-function pubHover(e) {
-    const bars = document.getElementById('pcBars');
-    const tip = document.getElementById('pcTip');
-    if (!bars || !tip) return;
-    const col = e && e.target && e.target.closest ? e.target.closest('.pc-col') : null;
-    if (!col) { pubHoverOut(); return; }
-    const rows = filesState.pubRows || [];
-    const x = rows[Number(col.dataset.i)];
+// 悬停：贴着柱子顶出一个小气泡，写清「几个作品 / 多大 / 占全库多少」。
+// 高亮交给 CSS 的 rect:hover —— 这里只负责气泡，不来回加 class。
+function dashHover(e) {
+    const svg = document.getElementById('dashSvg');
+    const tip = document.getElementById('dashTip');
+    if (!svg || !tip) return;
+    const rect = e && e.target && e.target.tagName === 'rect' ? e.target : null;
+    if (!rect) { dashHoverOut(); return; }
+    const x = (dashState.rows || [])[Number(rect.getAttribute('data-i'))];
     if (!x) return;
-    const totalW = (filesState.pub && filesState.pub.total && filesState.pub.total.works) || 0;
+    const totalW = (dashState.data && dashState.data.total && dashState.data.total.works) || 0;
     const share = totalW ? (x.w / totalW * 100) : 0;
-    bars.querySelectorAll('.pc-col.on').forEach((c) => c.classList.remove('on'));
-    col.classList.add('on');
     tip.innerHTML = '<b>' + escapeHtml(x.d) + '</b>'
-        + '<div>' + Math.round(x.w).toLocaleString('zh-CN') + ' 个作品 · ' + fmtBytes(x.b) + '</div>'
-        + '<div class="pc-tip-s">占全库 ' + share.toFixed(2) + '%'
+        + '<div>' + dashFmt(x.w) + ' 个作品 · ' + fmtBytes(x.b) + '</div>'
+        + '<div class="dash-tip-s">占全库 ' + share.toFixed(2) + '%'
         + (x.f ? ' · ' + x.f + ' 个文件' : '') + '</div>';
     tip.classList.remove('hidden');
-    const bar = col.firstElementChild || col;
-    const cr = bar.getBoundingClientRect();
-    const ar = bars.getBoundingClientRect();
-    const left = cr.left - ar.left + cr.width / 2;
-    tip.style.left = Math.max(30, Math.min(ar.width - 30, left)) + 'px';
-    tip.style.top = Math.max(0, cr.top - ar.top - 8) + 'px';
+    const cr = rect.getBoundingClientRect();
+    const pr = svg.getBoundingClientRect();
+    const left = cr.left - pr.left + cr.width / 2;
+    tip.style.left = Math.max(60, Math.min(pr.width - 60, left)) + 'px';
+    tip.style.top = Math.max(0, cr.top - pr.top - 8) + 'px';
 }
 
-function pubHoverOut() {
-    const tip = document.getElementById('pcTip');
-    const bars = document.getElementById('pcBars');
+function dashHoverOut() {
+    const tip = document.getElementById('dashTip');
     if (tip) tip.classList.add('hidden');
-    if (bars) bars.querySelectorAll('.pc-col.on').forEach((c) => c.classList.remove('on'));
 }
 
 // ===== 文件夹改名（原「文件管理」上半段，2026-11-28 拆成独立一块）=====

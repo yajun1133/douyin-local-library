@@ -4305,7 +4305,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c205';
+    content: 'v20261115c207';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -7904,135 +7904,80 @@ details > summary:focus-visible {
 }
 .files-tab.active .files-tab-n { background: rgba(255, 255, 255, .24); color: #fff; }
 
-/* ===== 文件管理 → 发布分布：指标卡 + 柱状图 ===== */
-.pc-sum {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px;
-    margin: 10px 0 14px;
+/* ===== 侧边栏「仪表盘」图标（mask 同族线条：三根高矮不同的柱子 + 底轴）===== */
+.si[data-ico="chart"] {
+    -webkit-mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M4 20h16'/><path d='M7.4 20v-6.4'/><path d='M12 20V5.6'/><path d='M16.6 20v-9.4'/></svg>");
+    mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M4 20h16'/><path d='M7.4 20v-6.4'/><path d='M12 20V5.6'/><path d='M16.6 20v-9.4'/></svg>");
 }
-.pc-card {
+
+/* ===== 仪表盘（2026-11-28）：视觉照用户给的参考图 ——
+   白卡片 / 大标题 / 灰副标题 / 一条浅分隔线 / 无纵轴刻度无网格线 / 底部只三个日期。
+   柱子用橙红直角，间距 5px；不设圆角是因为参考图是齐边柱。 */
+.dash-body { max-width: 980px; }
+.dash-card {
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 9px 12px;
-    min-width: 0;
+    border-radius: 14px;
+    padding: 22px 26px 20px;
 }
-.pc-card-k { font-size: 11.5px; color: var(--text-muted); }
-.pc-card-v {
-    font-size: 20px;
+.dash-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+}
+.dash-head-text { min-width: 0; }
+.dash-title {
+    font-size: 19px;
     font-weight: 700;
     color: var(--text);
-    margin-top: 2px;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: -.02em;
+    letter-spacing: -.01em;
 }
-.pc-card-s {
-    font-size: 11px;
+.dash-sub {
+    margin-top: 4px;
+    font-size: 13px;
     color: var(--text-muted);
-    margin-top: 2px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    line-height: 1.5;
 }
-.pc-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin-bottom: 4px;
-}
-.pc-range {
-    height: 28px;
-    padding: 0 12px;
-    font-size: 12.5px;
+.dash-ranges { display: flex; gap: 4px; flex: none; padding-top: 2px; }
+.dash-range {
+    height: 26px;
+    padding: 0 10px;
+    font-size: 12px;
     font-family: inherit;
     color: var(--text-muted);
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 999px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
     cursor: pointer;
-}
-.pc-range:hover { border-color: var(--primary); color: var(--primary); }
-.pc-range.active {
-    color: #fff;
-    background: var(--primary);
-    border-color: var(--primary);
-}
-.pc-hint { margin-left: auto; font-size: 11.5px; color: var(--text-muted); }
-
-.pc-plot {
-    display: flex;
-    gap: 8px;
-    height: 260px;
-    margin-top: 8px;
-}
-.pc-yaxis {
-    width: 42px;
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    text-align: right;
-    font-size: 11px;
-    color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
-    line-height: 1;
-    padding-bottom: 1px;
-}
-.pc-area {
-    position: relative;
-    flex: 1;
-    min-width: 0;
-    border-bottom: 1px solid var(--border);
-}
-.pc-grid {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    pointer-events: none;
-}
-.pc-grid i { display: block; height: 1px; background: var(--border); opacity: .75; }
-.pc-bars {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: flex-end;
-    gap: 1px;
-}
-.pc-col {
-    flex: 1 1 0;
-    min-width: 0;
-    height: 100%;
-    display: flex;
-    align-items: flex-end;
-    position: relative;
-}
-.pc-bar {
-    width: 100%;
-    background: rgba(254, 44, 85, .5);
-    border-radius: 2px 2px 0 0;
-    transition: background .1s;
-}
-.pc-bar.zero { background: transparent; }
-.pc-col.on .pc-bar { background: var(--primary); }
-.pc-xlab {
-    position: relative;
-    height: 16px;
-    margin: 5px 0 0 50px;   /* 50 = yaxis 42 + gap 8，和柱区左边界对齐 */
-}
-.pc-xlab span {
-    position: absolute;
-    top: 0;
-    transform: translateX(-50%);
-    font-size: 10.5px;
-    color: var(--text-muted);
     white-space: nowrap;
-    font-variant-numeric: tabular-nums;
 }
-.pc-tip {
+.dash-range:hover { color: var(--text); background: var(--bg); }
+.dash-range.active {
+    color: #c2410c;
+    background: #fff2ea;
+    border-color: #ffd7c4;
+    font-weight: 600;
+}
+.dash-divider { height: 1px; background: var(--border); margin: 16px 0 22px; }
+.dash-plot { position: relative; height: 210px; }
+.dash-svg { display: block; width: 100%; height: 100%; }
+.dash-svg rect { fill: #e8551f; transition: fill .1s; }
+.dash-svg rect:hover { fill: #b83c12; }
+.dash-x {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 14px;
+}
+.dash-x span {
+    flex: 1 1 0;
+    text-align: center;
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.dash-tip {
     position: absolute;
     left: 0;
     top: 0;
@@ -8048,10 +7993,47 @@ details > summary:focus-visible {
     z-index: 6;
     box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
 }
-.pc-tip b { font-weight: 600; }
-.pc-tip-s { color: #cbd5e1; font-size: 11px; }
+.dash-tip b { font-weight: 600; }
+.dash-tip-s { color: #cbd5e1; font-size: 11px; }
+.dash-metrics {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin-top: 24px;
+}
+.dash-metric {
+    padding: 0 18px;
+    border-left: 1px solid var(--border);
+    min-width: 0;
+}
+.dash-metric:first-child { padding-left: 2px; border-left: none; }
+.dash-mv {
+    font-size: 21px;
+    font-weight: 700;
+    color: var(--text);
+    letter-spacing: -.02em;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.dash-mk {
+    margin-top: 3px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.dash-foot {
+    margin-top: 18px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--text-muted);
+}
+.dash-foot b { color: var(--text); font-weight: 600; }
 
 @media (max-width: 860px) {
-    .pc-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .pc-plot { height: 220px; }
+    .dash-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 0; }
+    .dash-plot { height: 170px; }
+    .dash-head { flex-direction: column; }
 }

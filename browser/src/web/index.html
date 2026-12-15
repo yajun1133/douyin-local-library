@@ -6,9 +6,9 @@
     <meta name="theme-color" content="#f7f8fa">
     <title>抖音下载浏览器</title>
     <!-- 标签页图标：纯黑抖音音符。SVG 优先（矢量最清晰），ICO 给不认 SVG 的老浏览器兜底 -->
-    <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261115c205">
-    <link rel="icon" type="image/x-icon" href="favicon.ico?v=20261115c205">
-    <link rel="stylesheet" href="style.css?v=20261115c205">
+    <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261115c207">
+    <link rel="icon" type="image/x-icon" href="favicon.ico?v=20261115c207">
+    <link rel="stylesheet" href="style.css?v=20261115c207">
 </head>
 <body>
     <!-- 顶栏 -->
@@ -58,6 +58,7 @@
             <div class="side-section">
                 <div class="side-title">功能</div>
                 <ul class="side-list" id="featureList">
+                    <li class="side-item" data-action="dashboard" title="总览：作品按发布日期的分布（每天发布多少、占多大体积）。打开端口默认就是这一页"><i class="si" data-ico="chart" aria-hidden="true"></i><span class="si-t">仪表盘</span></li>
                     <li class="side-item" data-action="batchProfile" title="后台批量获取昵称/抖音号/简介；点开始后可以关掉面板继续浏览，跑完自动提示"><i class="si" data-ico="users" aria-hidden="true"></i><span class="si-t">批量获取资料</span> <span class="batch-prog hidden" id="batchProgress"></span> <span class="count zero" id="batchBadge">0</span></li>
                     <li class="side-item" data-action="fetchFavorites" title="抓取抖音最近收藏/喜欢的作者，按黑名单/已下载/未下载分类，可一键加入黑名单"><i class="si" data-ico="heart" aria-hidden="true"></i><span class="si-t">获取最近收藏</span></li>
                     <li class="side-item" data-action="exportAuthors" title="把作者信息导出成表格：等级、标签、状态等都可以先选好范围，预览后再导出"><i class="si" data-ico="upload" aria-hidden="true"></i><span class="si-t">导出作者信息</span></li>
@@ -119,6 +120,18 @@
 
         <!-- 内容区 -->
         <main class="content">
+            <!-- 仪表盘（2026-11-28 用户要求）：打开端口默认落在这里，不再先给作者列表。
+                 图表从「文件管理 → 发布分布」挪过来，并换成参考图那种无刻度的纯柱状图。 -->
+            <section id="dashView" class="hidden">
+                <div class="view-header">
+                    <h2>仪表盘 <span class="view-sub" id="dashSub"></span></h2>
+                    <div class="view-sort">
+                        <button class="btn" onclick="refreshDashboard()" title="重新读一遍发布分布（服务端按文件指纹缓存，很快）">🔄 刷新</button>
+                    </div>
+                </div>
+                <div class="dash-body" id="dashBody"><div class="loading">读取中…</div></div>
+            </section>
+
             <!-- 作者列表（样式布局保持原样） -->
             <section id="authorView">
                 <div class="view-header">
@@ -1131,6 +1144,6 @@
     <!-- 致命错误提示（脚本报错时显示，平时隐藏） -->
     <div class="fatal-bar hidden" id="fatalBar"></div>
 
-    <script src="app.js?v=20261115c205"></script>
+    <script src="app.js?v=20261115c207"></script>
 </body>
 </html>

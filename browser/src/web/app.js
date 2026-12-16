@@ -5512,11 +5512,17 @@ function cacheRowHtml(key, title, meta, info) {
     const bytes = info.bytes || 0;
     const maxMb = info.max_mb || 0;
     const pct = maxMb ? Math.min(100, Math.round(bytes / (maxMb * 1048576) * 100)) : 0;
+    // 2026-11-29 用户要求「缓存大小变成可更改的」：上限从死数字改成输入框，
+    // 失焦/回车才提交（onchange），别每敲一位就发一次请求。
     return `
         <div class="cache-row">
             <div class="cache-row-main">
                 <span class="cache-row-title">${title}</span>
-                <span class="cache-row-meta">${info.files || 0} 个文件 · ${fmtBytes(bytes)} / 上限 ${maxMb} MB</span>
+                <span class="cache-row-meta">${info.files || 0} 个文件 · ${fmtBytes(bytes)} / 上限
+                    <input class="cache-cap" type="number" id="cacheCap-${key}" value="${maxMb}"
+                           min="50" max="102400" step="50"
+                           title="缓存上限（MB），50 ~ 102400。超出后自动淘汰最久没看的文件；调小会立刻清掉超额部分"
+                           onchange="saveCacheCap('${key}', this)"> MB</span>
             </div>
             <div class="cache-row-ops">
                 <button class="btn btn-mini" onclick="cleanCache('${key}', false)" title="按上限淘汰最久没用的文件">清理超额</button>
@@ -5524,6 +5530,44 @@ function cacheRowHtml(key, title, meta, info) {
             </div>
             <div class="cache-bar${pct >= 90 ? ' warn' : ''}"><i style="width:${pct}%"></i></div>
         </div>`;
+}
+
+// 保存缓存上限（MB）。写进 settings.json，服务端的自动淘汰与「清理超额」立刻按新值走。
+// 调小时顺手清一次超额 —— 用户改小的意思就是「太占地方了」，别等下一张缩略图才生效。
+const CACHE_CAP_KEY = { thumb: 'thumb_cache_max_mb', trans: 'trans_cache_max_mb' };
+async function saveCacheCap(kind, inp) {
+    const key = CACHE_CAP_KEY[kind];
+    if (!key || !inp) return;
+    let v = Math.round(Number(inp.value));
+    if (!isFinite(v) || v <= 0) v = Number(inp.defaultValue) || 50;
+    v = Math.max(50, Math.min(102400, v));
+    inp.value = v;
+    inp.disabled = true;
+    try {
+        const r = await fetch('/api/settings', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ [key]: v }),
+        });
+        const j = await r.json();
+        if (!j || !j.ok) { showToast('保存失败：' + ((j && j.error) || '未知原因')); return; }
+        const info = await fetchCacheInfo();
+        const cur = info && info[kind];
+        if (cur && cur.bytes > v * 1048576) {
+            await fetch('/api/cache_clean', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ target: kind, wipe: false }),
+            });
+            showToast(`上限已改为 ${v} MB，已按新上限清理超额文件`);
+        } else {
+            showToast(`上限已改为 ${v} MB`);
+        }
+    } catch (e) {
+        showToast('保存失败：' + ((e && e.message) || e));
+    } finally {
+        inp.disabled = false;   // renderCacheInto 会整块重建，这里只是兜底
+        await renderCacheInto('settingsCacheBody');
+        refreshCacheSize();
+    }
 }
 
 // 把缓存占用渲染到指定容器（缓存现在嵌在「设置」页里，不再是独立页）

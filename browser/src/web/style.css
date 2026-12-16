@@ -4308,7 +4308,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c210';
+    content: 'v20261115c211';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -8040,3 +8040,22 @@ details > summary:focus-visible {
     .dash-plot { height: 170px; }
     .dash-head { flex-direction: column; }
 }
+
+/* ===== 2026-11-29 缓存上限改成可编辑 =====
+   「上限 3072 MB」里的数字变成输入框。写在这里（文件最末尾）是因为前面几段有
+   !important 覆盖层，写在前面会被盖成默认 input 外观。 */
+.cache-row-meta .cache-cap {
+    width: 78px; height: 22px; padding: 0 5px; margin: 0 2px;
+    border: 1px solid var(--border); border-radius: 5px;
+    background: #fff; color: #334155;
+    font-size: 11px; font-family: inherit; font-variant-numeric: tabular-nums;
+    text-align: right; vertical-align: middle;
+}
+.cache-row-meta .cache-cap:focus {
+    outline: none; border-color: var(--primary);
+    box-shadow: 0 0 0 2px rgba(245, 45, 85, .12);
+}
+.cache-row-meta .cache-cap:disabled { opacity: .55; }
+/* 22px 高里塞不下上下箭头，隐藏；键盘上下键仍然能调 */
+.cache-row-meta .cache-cap::-webkit-outer-spin-button,
+.cache-row-meta .cache-cap::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }

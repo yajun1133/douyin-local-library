@@ -73,7 +73,8 @@ try {
         + ' watchBarHtml, WATCH_FREQS, ndMergeItem, afOptions, afVisible, afRowText,'
         + ' afPutParams, afSentence, watchFixOptions, watchFixVisible,'
         + ' filesState, renderFilesTabs, dashState, dashViewHtml, dashSeries, dashShiftDay,'
-        + ' wvState, wvCardHtml, wvRowHtml, wvListSig, WV_PAGE, wvAppendRows };';
+        + ' wvState, wvCardHtml, wvRowHtml, wvListSig, WV_PAGE, wvAppendRows,'
+        + ' cacheRowHtml, saveCacheCap };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
     console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
@@ -635,6 +636,15 @@ chk('角标数字跟着状态走（5 位 / 3 份 / 2 批）',
     tabsHtml.indexOf('5 位') >= 0 && tabsHtml.indexOf('3 份') >= 0 && tabsHtml.indexOf('2 批') >= 0, tabsHtml);
 chk('当前块高亮（rename）', /class="files-tab active" data-tab="rename"/.test(tabsHtml), '');
 sandbox.document.getElementById = prevGet3;
+
+console.log('\n[14] 缓存上限可编辑（2026-11-29）：上限是输入框，改值走 saveCacheCap');
+const capH = T.cacheRowHtml('thumb', '🖼 缩略图缓存', '', { files: 10, bytes: 1048576, max_mb: 3072 });
+chk('上限是输入框而不是死文字', /<input[^>]*class="cache-cap"/.test(capH), capH.slice(0, 200));
+chk('输入框带当前上限值', /value="3072"/.test(capH), '');
+chk('输入框带范围 50 ~ 102400', /min="50"/.test(capH) && /max="102400"/.test(capH), '');
+chk('改值走 saveCacheCap 且带上目标', /onchange="saveCacheCap\('thumb'/.test(capH), '');
+chk('两个按钮还在（清理超额 / 全部清空）',
+    capH.indexOf('清理超额') >= 0 && capH.indexOf('全部清空') >= 0, '');
 
 console.log('\n========================');
 if (FAIL.length) {

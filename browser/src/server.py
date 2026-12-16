@@ -98,6 +98,11 @@ DEFAULT_SETTINGS = {
     "update_freq_disabled_status": DEFAULT_FREQ_DISABLED_STATUS,
     # 「最新作品时间」口径：none=用收藏作品发布时间 / downloaded=只查已下载作者主页 / all=所有作者都查主页
     "fav_latest_mode": "none",
+    # 缓存上限（MB）。2026-11-29 用户要求「缓存大小变成可更改的」：
+    # 这两个值原来是 server.py 里的常量，现在改成设置项（「设置 → 缓存管理」里直接改）。
+    # 0 或负数一律按下面的模块常量兜底，避免把上限写成 0 导致每张图都被立刻淘汰。
+    "thumb_cache_max_mb": 3072,   # 缩略图缓存
+    "trans_cache_max_mb": 300,    # 转码产物缓存
     # 路径类配置（用户可在设置里改；空串 = 沿用 paths.py 默认值）
     "paths": {
         "data_dir": "",          # 数据库地址（data.json 所在目录）
@@ -132,6 +137,14 @@ def load_settings(force=False):
                         s[k] = val
                     elif isinstance(dv, str) and isinstance(val, str):
                         s[k] = val
+                    elif isinstance(dv, bool) and isinstance(val, bool):
+                        # bool 是 int 的子类，必须排在数字分支前面
+                        s[k] = val
+                    elif isinstance(dv, (int, float)) and isinstance(val, (int, float)) \
+                            and not isinstance(val, bool):
+                        # 2026-11-29：加「缓存上限」时发现这里只认 str/list ——
+                        # 数字设置项写进文件也读不回来，界面显示永远等于默认值。
+                        s[k] = val
                 p = disk.get("paths")
                 if isinstance(p, dict):
                     for k in s["paths"]:
@@ -161,6 +174,15 @@ def save_settings(partial):
             m = partial["fav_latest_mode"].strip()
             if m in ("none", "downloaded", "all"):
                 s["fav_latest_mode"] = m
+        # 缓存上限（MB）：夹到 50 ~ 102400（100 GB）。
+        # 下限 50 的理由：再小每张缩略图一生成就被淘汰，等于关掉缓存、反复重建。
+        for _cap_key in ("thumb_cache_max_mb", "trans_cache_max_mb"):
+            if _cap_key in partial:
+                try:
+                    _cap_v = int(float(partial.get(_cap_key)))
+                except (TypeError, ValueError):
+                    continue      # 传了不是数字的值就当没传，别把已存的好值冲成 0
+                s[_cap_key] = max(50, min(102400, _cap_v))
         if isinstance(partial.get("paths"), dict):
             for k, v in partial["paths"].items():
                 if k in s["paths"] and isinstance(v, str):
@@ -2439,6 +2461,25 @@ _CACHE_TRIM_LOCK = threading.Lock()   # 只保护缓存目录的增删，不要�
 _THUMB_TRIM_TICK = [0]    # 每生成 N 张缩略图触发一次淘汰检查
 THUMB_TRIM_EVERY = 200
 
+
+def _cache_cap_mb(kind):
+    """缓存上限（MB）：设置里改过就用用户的，没改/写坏了回上面的默认常量。
+
+    2026-11-29 用户要求「缓存大小变成可更改的」：这两个值原来是写死的常量，
+    现在进了 settings.json（「设置 → 缓存管理」里每行一个输入框）。
+    读设置失败一律兜回默认值 —— 上限读成 0 会让下一次生成缩略图就把整个缓存清空。
+    """
+    s = load_settings()
+    if kind == "thumb":
+        key, dv = "thumb_cache_max_mb", THUMB_CACHE_MAX_MB
+    else:
+        key, dv = "trans_cache_max_mb", TRANS_CACHE_MAX_MB
+    try:
+        v = int(s.get(key) or 0)
+    except (TypeError, ValueError):
+        return dv
+    return v if v > 0 else dv
+
 # ---------- 硬件加速（2026-11-02）----------
 # 分工原则：**显卡只干它真快的活**。
 #   · 视频转码（HEVC→H.264，播放时才触发）：GPU 是**真快**，
@@ -3638,7 +3679,7 @@ def _trim_thumbs_bg():
     以前它是在请求线程里同步执行的，每 200 张缩略图就有一次请求被解析阻塞。
     """
     try:
-        trim_cache(THUMB_CACHE, THUMB_CACHE_MAX_MB, keep=cover_cache_names())
+        trim_cache(THUMB_CACHE, _cache_cap_mb("thumb"), keep=cover_cache_names())
     except BaseException:
         pass          # 淘汰失败不影响出图
 
@@ -5501,8 +5542,8 @@ class Handler(BaseHTTPRequestHandler):
             cover = dir_stats(COVER_CACHE)
             self._send_json({
                 "ok": True,
-                "thumb": dict(thumb, max_mb=THUMB_CACHE_MAX_MB),
-                "trans": dict(trans, max_mb=TRANS_CACHE_MAX_MB),
+                "thumb": dict(thumb, max_mb=_cache_cap_mb("thumb")),
+                "trans": dict(trans, max_mb=_cache_cap_mb("trans")),
                 # 封面是「数据」不是「缓存」：不设上限、不进清理，单独显示给用户看
                 "cover": dict(cover, max_mb=0, protected=True),
                 "total_bytes": thumb["bytes"] + trans["bytes"],
@@ -7236,9 +7277,9 @@ class Handler(BaseHTTPRequestHandler):
                 wipe = bool(data.get("wipe"))
                 pairs = []
                 if target in ("thumb", "all"):
-                    pairs.append((THUMB_CACHE, THUMB_CACHE_MAX_MB))
+                    pairs.append((THUMB_CACHE, _cache_cap_mb("thumb")))
                 if target in ("trans", "all"):
-                    pairs.append((TRANS_CACHE, TRANS_CACHE_MAX_MB))
+                    pairs.append((TRANS_CACHE, _cache_cap_mb("trans")))
                 freed = 0
                 removed = 0
                 failed = 0
@@ -7403,7 +7444,7 @@ class Handler(BaseHTTPRequestHandler):
         # 转码产物也算缓存：超上限就把最久没动过的淘汰掉（刚转好的这个留着）
         if url:
             try:
-                trim_cache(TRANS_CACHE, TRANS_CACHE_MAX_MB,
+                trim_cache(TRANS_CACHE, _cache_cap_mb("trans"),
                            keep={os.path.basename(url)})
             except Exception:
                 pass

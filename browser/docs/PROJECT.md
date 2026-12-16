@@ -928,6 +928,13 @@ PY="C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.ex
 
 > 2026-11-19 整理：本节**只留 2026-11-06 之后**的改动（按时间倒序）。更早的条目原样搬到 [`archive/CHANGELOG-2026-11-05之前.md`](archive/CHANGELOG-2026-11-05之前.md)；更早的逐版本明细还在 `本地 _archive/ 下的历史详述（含真实账号信息，未随仓库发布）`。
 
+- **2026-11-29 缓存上限可改：3072 / 300 MB 从常量变成设置项**
+  ① **需求**（用户截图 + 一句「缓存大小变成可更改的」）：缓存管理里「上限 3072 MB」「上限 300 MB」是死数字，要能改。
+  ② **改法**：`DEFAULT_SETTINGS` 加 `thumb_cache_max_mb` / `trans_cache_max_mb`；新增 `_cache_cap_mb(kind)`（读设置、读不到或 ≤0 兜回常量）替换 5 处 `THUMB_CACHE_MAX_MB` / `TRANS_CACHE_MAX_MB`（缩略图后台淘汰、转码后淘汰、`/api/cache_info`、`/api/cache_clean`）；`save_settings` 加白名单，夹取 **50 ~ 102400 MB**；前端 `cacheRowHtml` 把「上限 N MB」改成 `<input class="cache-cap" type="number" min=50 max=102400 onchange="saveCacheCap(...)">`，`saveCacheCap` 存设置后若当前占用已超新上限，立刻调一次 `cache_clean`（用户调小的意思就是嫌占地方）。
+  ③ **踩到的坑（重要）**：`load_settings()` 的类型合并**只处理 `str` 和 `list`** —— 数字项写进 settings.json 也读不回来，界面会永远显示默认值（正是注释里「只写不读」那个老坑的另一个入口）。这次一并补了 `bool` / `(int,float)` 分支，且 **`bool` 必须排在数字前面**（`isinstance(True, int)` 为真）。以后新增 bool / 数字设置项不用再改这里。
+  ④ **边界**：下限 50 MB —— 再小等于关掉缓存、每张图生成即淘汰；上限 102400 MB（100 GB）；传非数字一律当没传，不覆盖已存值。
+  ⑤ **验证**：真接口 `cache_info` 3072/300 → POST `{2500,120}` → `cache_info` 跟着变 → 传 `10` 被夹成 `50` → 恢复 3072/300；`load_settings(force=True)` 重读磁盘仍是改后的值（证明数字分支生效）；CDP 真页面 → 两个输入框 `type=number / min=50 / max=102400`、值 3072 与 300，把转码改成 120 触发 change → 回显 120（随后已改回 300）。`selftest_ui` 新增 `[14]` 5 项，全套通过。
+
 - **2026-11-29 追更名单滚动掉帧：5 秒一次整表重建（489ms）+ 隐藏卡片白渲染 + 吸顶条模糊**
   ① **现象**（用户原话）：「为什么感觉界面好卡，尤其是追更的界面，往下滑的时候严重掉帧卡顿」。
   ② **实测（CDP 真页面，1391 位作者）**：进页后整页 DOM **56,610** 节点；调一次 `wvRender()` 主线程 **489ms**；`#wvCards` 里躺着 **1391 张卡 + 1390 个 `<img>`**（表格模式下被隐藏但照样建）；`/api/watch/status` 一次 **947KB / 324ms**，每 **5 秒**一次，且每次都无条件重写 1391 行 innerHTML。

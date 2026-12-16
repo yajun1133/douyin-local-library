@@ -1573,9 +1573,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
     min-height: 58px;
     margin-bottom: 18px;
     padding: 10px 0 14px;
-    background: rgba(245, 246, 248, .9);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    /* 2026-11-29 性能：这里原来是 rgba(.9) + backdrop-filter: blur(16px)。
+       它是 position: sticky，滚动时下方内容每帧都在变，浏览器就得**每帧重新做一次
+       16px 高斯模糊**（合成器里无法缓存）——追更名单 1391 行连续下滑时这是掉帧主因。
+       而且背景早就被本文件末尾那条 #f8fafc !important 改成实色了，模糊根本看不见。
+       所以：改实色、去掉 blur，视觉零变化，滚动不再每帧模糊。别再改回半透明+模糊。 */
+    background: #f8fafc;
 }
 .view-header h2 { color: #22242c; font-size: 22px; letter-spacing: -.035em; }
 .view-sub { color: #9298a4; font-size: 12px; letter-spacing: 0; }
@@ -3513,8 +3516,8 @@ body {
     gap: 12px !important;
     border-bottom: 1px solid #edf2f7 !important;
     background: rgba(245, 246, 248, 0.96) !important;
-    backdrop-filter: blur(12px) !important;
-    -webkit-backdrop-filter: blur(12px) !important;
+    /* 2026-11-29：blur(12px) 同上面那条，删掉 —— sticky 元素上的背景滤镜是滚动掉帧元凶，
+       背景本身是实色，模糊没有可见效果。 */
 }
 .view-header h2 {
     font-size: 15.5px !important;
@@ -4305,7 +4308,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c207';
+    content: 'v20261115c210';
     position: fixed;
     right: 6px;
     bottom: 3px;

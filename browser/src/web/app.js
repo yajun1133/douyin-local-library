@@ -11729,7 +11729,14 @@ const wvState = {
     data: null, filter: 'all', loading: false, bound: false, timer: 0,
     // 显示模式（横栏 / 卡片）、排序方式，都记住上次的选择（2026-11-13 用户要求可切换）
     view: 'table', sortKey: 'recent', sortDir: 1,
+    // 2026-11-29 滚动性能：名单一次铺多少行。1391 行一次性 innerHTML 实测要 489ms，
+    // 滚动时碰上就是「滑着滑着卡住半秒」。改成首屏 200 行、滑到底再追加 200 行。
+    rows: [], cols: [], rendered: 0, rowsAll: [],
+    // 名单渲染签名：5 秒一次轮询里签名没变就一个字都不用重画（心跳文案照常更新）
+    listSig: '', scrollAt: 0, pending: false, stickyW: 0, stickySet: false,
 };
+// 一屏能看到的行大概 20 行，200 行够滑十几屏；不够再追加，不用一次全铺
+const WV_PAGE = 200;
 try {
     const v = localStorage.getItem('wvView');
     if (v === 'card' || v === 'table') wvState.view = v;
@@ -11779,6 +11786,7 @@ function wvSetView(v) {
     if (wvState.view === v) return;
     wvState.view = v;
     wvSavePrefs();
+    wvResetList();
     wvRender();
 }
 
@@ -11786,12 +11794,14 @@ function wvSetSort(k) {
     if (!WV_SORTS[k]) return;
     wvState.sortKey = k;
     wvSavePrefs();
+    wvResetList();
     wvRender();
 }
 
 function wvToggleSortDir() {
     wvState.sortDir = wvState.sortDir === 1 ? -1 : 1;
     wvSavePrefs();
+    wvResetList();
     wvRender();
 }
 
@@ -11801,6 +11811,7 @@ function wvSortBy(k) {
     if (wvState.sortKey === k) wvState.sortDir = wvState.sortDir === 1 ? -1 : 1;
     else { wvState.sortKey = k; wvState.sortDir = 1; }
     wvSavePrefs();
+    wvResetList();
     wvRender();
 }
 
@@ -11855,9 +11866,16 @@ function wvMatch(r, f) {
     return (r.tier || 'hot') === f;
 }
 
-// 切换筛选：只重绘，不重新请求（数据已经在手里，切换必须瞬时）
+// 换筛选 / 排序 / 显示模式时名单整块变样：分片进度归零、签名作废，必须重建。
+// （2026-11-29 分片渲染后新加的，漏了这一步会出现「换了筛选只显示 200 行里的前几行」）
+function wvResetList() {
+    wvState.rendered = 0;
+    wvState.listSig = '';
+}
+
 function wvSetFilter(k) {
     wvState.filter = k;
+    wvResetList();
     wvRender();
 }
 
@@ -11916,7 +11934,13 @@ async function wvPull(opts) {
         wvState.data = j;
         wvSyncBadge(j.count);
         // 拉到数据时如果人已经切走了，就别去动 DOM（下次进来会重新拉）
-        if (state.view === 'watch') wvRender();
+        if (state.view === 'watch') {
+            // 2026-11-29：正在下滑就先记账，等停手再重建。
+            // 名单只要有一行变了（巡查会更新 last_scan），签名就变 → 整表重建；
+            // 若这 200~500ms 正好插在滚动中间，用户感觉就是「滑着滑着卡死」。见底部 scroll 监听。
+            if (Date.now() - wvState.scrollAt < 700) wvState.pending = true;
+            else wvRender();
+        }
     } catch (e) {
         if (!silent && state.view === 'watch') {
             showToast('追更状态读取失败：' + (e && e.message ? e.message : e));
@@ -11961,14 +11985,20 @@ async function wvPost(body, okMsg) {
 //   吸附位置 = 标题条自身高度 + 它的 top 偏移（负值）
 // 结果写进 --wv-th-top，交给 CSS 的 `th { top: var(--wv-th-top) }`。
 // 顺手在窗口尺寸变化时补一次（断点会改标题高度）。
-function wvSyncStickyTop() {
+function wvSyncStickyTop(force) {
     const root = document.getElementById('watchView');
     if (!root) return;
+    // 2026-11-29：原来每次 wvRender 都读 getComputedStyle + offsetHeight，那是**强制同步布局**，
+    // 紧跟在整表 innerHTML 之后调用，等于把刚脏掉的布局再算一遍（实测占几十毫秒）。
+    // 同宽同高时结果不会变，按窗口宽度缓存一次就够，换断点/显式 force 才重量。
+    if (!force && wvState.stickySet && wvState.stickyW === window.innerWidth) return;
     const h = root.querySelector('.view-header');
     if (!h) return;
     const topOff = parseFloat(getComputedStyle(h).top) || 0;
     const v = Math.round(h.offsetHeight + topOff + 1);   // +1 留一条缝，别和标题边框粘在一起
     root.style.setProperty('--wv-th-top', Math.max(0, v) + 'px');
+    wvState.stickyW = window.innerWidth;
+    wvState.stickySet = true;
 }
 if (typeof window !== 'undefined' && !window.__wvStickyBound) {
     window.__wvStickyBound = true;
@@ -12251,25 +12281,243 @@ function wvBuildTableHead(cols) {
     }
 }
 
+// 「检查」列 / 卡片里那句「下次 …」。表格和卡片后缀不同，逻辑共用一份 —— 
+// 2026-11-29 抽出来是因为文案要按分钟刷新（见 wvListSig 里的分钟桶），
+// 两处各写一遍迟早出现「表格说 5 分钟后、卡片说 6 分钟后」。
+function wvNextText(r, forCard) {
+    if (r.enabled) {
+        if (!r.next_check) return '—';
+        return wvAgo(r.next_check) + (forCard ? '查' : '');
+    }
+    return r.probe_at ? (wvAgo(r.probe_at) + '探') : (forCard ? '停用中' : '—');
+}
+
+// ---------- 名单渲染的零件（2026-11-29 为滚动性能抽出） ----------
+// 一行表格的 HTML。抽出来是为了「只追加新行」时能复用同一份生成逻辑，
+// 否则分片追加和整表重建两处各写一遍，迟早长歪。
+function wvRowHtml(r, cols) {
+    const st = wvTierTag(r);
+    const stop = wvStopTag(r);
+    const extra = r.fails ? ' <span class="wv-tag off" title="失败重试中">' + r.fails + ' 失败</span>' : '';
+    const bulkTag = r.bulk ? ' <span class="wv-tag cool" title="正在把这位作者的历史作品整体补一遍；日志里会反复出现属于正常">全量中</span>' : '';
+
+    // 名字包成 <a>：中键 / Ctrl+点击可以「在新标签打开」，左键走应用内详情页
+    const href = '/#author=' + encodeURIComponent(r.uid);
+    const nm = r.in_lib
+        ? '<a class="wv-nm" href="' + href + '" data-uid="' + escapeHtml(r.uid) + '" title="打开「' +
+          escapeHtml(r.nickname) + '」的主页"><b>' + escapeHtml(r.nickname) + '</b><i class="go">↗</i></a>'
+        : '<span class="wv-nm" title="还不在本地作品库里，暂时没有主页可跳"><b>' +
+          escapeHtml(r.nickname) + '</b></span>';
+
+    // 「检查」一列叠两行：上次查过 / 下次大概什么时候。
+    // 停用的行第二行显示「下次自动探测」—— 停用不等于不管，到点回探一枪。
+    const _probeDays = (wvState.settings && wvState.settings.no_api_probe_days) || 7;
+    const nextTxt = wvNextText(r, false);
+    const nextTip = r.enabled
+        ? '下次检查'
+        : (r.probe_at ? '下次自动探测（停用的作者每 ' + _probeDays + ' 天回探一次，探到作品自动恢复）'
+                      : '已停用，没有安排自动探测（可以点「探测」手动查一次）');
+    // 悬停里给到秒：用户要的是「作品发布时间精确到秒」，那也是分档的依据
+    const when = '<div class="wv-when">' +
+        '<span class="wv-when-l" title="上次检查：' + escapeHtml(r.last_scan || '—') + '">' +
+            escapeHtml(wvShortTime(r.last_scan)) + '</span>' +
+        '<span class="wv-when-n" title="' + escapeHtml(nextTip) + '">' + nextTxt + '</span>' +
+        '</div>';
+
+    const lastPostTip = '最新作品发布于 ' + wvStamp(r.last_post) +
+        '（分档就是按这个时间算的，精确到秒）';
+    // 单元格按当前可见列拼，顺序和表头一致
+    const cell = {
+        name: '<td>' + nm + (r.in_lib ? '' : ' <span class="wv-tag off">不在库</span>') + '</td>',
+        works: '<td class="wv-num">' + (r.works || 0) + '</td>',
+        dl: '<td class="wv-num">' + (r.downloads || '—') + '</td>',
+        when: '<td>' + when + '</td>',
+        tier: '<td><span title="' + escapeHtml(lastPostTip) + '">' + st + '</span></td>',
+        state: '<td>' + (stop ? stop
+            : (r.tier === 'fixed'
+                ? '<span class="wv-tag fix" title="定档：按你指定的固定间隔查，不按活跃度分档"><i class="wv-dot"></i>定档</span>'
+                : '<span class="wv-tag ok" title="在追更名单里，按档位正常查新作品"><i class="wv-dot"></i>追更中</span>')) +
+            bulkTag + extra + '</td>',
+        ops: '<td class="wv-ops">' +
+            '<button class="btn btn-mini" data-act="probe" data-uid="' + escapeHtml(r.uid) + '"' +
+                ' title="立刻查一次这位作者（停用的也能查；因扫不到被停用的，查到作品会自动恢复追更）">探测</button>' +
+            '<button class="btn btn-mini" data-act="toggle" data-uid="' + escapeHtml(r.uid) + '">' +
+                (r.enabled ? '停用' : '启用') + '</button>' +
+            '<button class="btn btn-mini" data-act="remove" data-uid="' + escapeHtml(r.uid) + '">移出</button>' +
+        '</td>',
+    };
+    return '<tr class="wv-link' + (r.enabled ? '' : ' wv-off') + '" data-uid="' + escapeHtml(r.uid) + '" tabindex="0">' +
+        cols.map((c) => cell[c.key] || '').join('') + '</tr>';
+}
+
+// 一位作者一张卡（和主页作者卡同结构，见下面 wvRenderList 里的说明）
+function wvCardHtml(r) {
+    const stop = wvStopTag(r);
+    const nextTxt = wvNextText(r, true);
+    const star = r.starred ? '⭐' : '';
+    const cover = coverUrlFrom(r.cover);
+    const coverHtml = cover
+        ? `<img class="author-cover cm-${state.coverMode}" src="${cover}" loading="lazy" alt="" onerror="coverBroken(this)">`
+        : `<div class="author-cover placeholder cm-${state.coverMode}" style="display:flex;align-items:center;justify-content:center;font-size:32px">📱</div>`;
+    // 徽章：账号状态 / 等级 / 频率 / 标签，四项各自独立开关（2026-11-15 用户要求分开）
+    const chips = [
+        uiOn('watch', 'status') ? statusTagHtml(r.status) : '',
+        uiOn('watch', 'level') ? levelTagHtml(r.level) : '',
+        uiOn('watch', 'freq') ? freqTagHtml(r.freq, r.status) : '',
+        ...(uiOn('watch', 'tags')
+            ? sortTags(r.tags || []).map((t) => `<span class="mini-tag">${escapeHtml(t)}</span>`)
+            : []),
+    ].filter(Boolean).join('');
+    // 「N 作品 · 追更 M」「下次 …」两项也各自受开关控制（只留名字的极简模式）
+    const nums = [
+        uiOn('watch', 'works') ? (r.works || 0) + ' 作品' : '',
+        uiOn('watch', 'dl') ? '追更 ' + (r.downloads || 0) : '',
+    ].filter(Boolean).join(' · ');
+    // 档位 / 停用标签各算一份，调用方拼就行（开关是分开的，2026-11-15）
+    const tierHtml = uiOn('watch', 'tier') ? wvTierTag(r) : '';
+    const stopHtml = (uiOn('watch', 'stopTag') && stop) ? stop : '';
+    return '<div class="author-card wv-citem wv-ccard' + (r.enabled ? '' : ' wv-off') +
+        '" data-uid="' + escapeHtml(r.uid) + '" tabindex="0">' +
+        (uiOn('watch', 'watchBadge')
+            ? '<span class="watch-badge' + (r.enabled ? '' : ' off') + '" title="' +
+                (r.enabled ? '在追更名单里：发新作品会自动下载'
+                           : '在追更名单里但已停用：不自动查新作品，可以手动探测或重新启用') + '">' +
+                (r.enabled ? '追更' : '已停用') + '</span>'
+            : '') +
+        coverHtml +
+        '<div class="author-info">' +
+            '<div class="author-name">' + star + escapeHtml(r.nickname) +
+                ((tierHtml || stopHtml)
+                    ? '<span class="wv-cc-tier">' + tierHtml + stopHtml + '</span>' : '') +
+                '</div>' +
+            (nums ? '<div class="author-meta" title="本地作品 ' + (r.works || 0) + ' 个，追更下载 ' +
+                (r.downloads || 0) + ' 条">' + nums + '</div>' : '') +
+            '<div class="author-meta" title="最新作品发布于 ' + wvStamp(r.last_post) +
+                '（分档按这个时间，精确到秒）">最新 ' + wvStamp(r.last_post) + '</div>' +
+            (chips ? '<div class="author-tags">' + chips + '</div>' : '') +
+            (uiOn('watch', 'when')
+                ? '<div class="wv-cc-sub" title="' + (r.enabled ? '下次检查' : '下次自动探测') + '">下次 ' +
+                    nextTxt + (r.bulk ? ' · <span class="wv-ci-bulk">全量中</span>' : '') +
+                    (r.fails ? ' · ' + r.fails + ' 失败' : '') + '</div>'
+                : '') +
+            '<div class="wv-ci-ops">' +
+                '<button class="btn btn-mini" data-act="probe" data-uid="' + escapeHtml(r.uid) + '" title="立刻查一次">探测</button>' +
+                '<button class="btn btn-mini" data-act="toggle" data-uid="' + escapeHtml(r.uid) + '">' +
+                    (r.enabled ? '停用' : '启用') + '</button>' +
+                '<button class="btn btn-mini" data-act="remove" data-uid="' + escapeHtml(r.uid) + '">移出</button>' +
+            '</div>' +
+        '</div></div>';
+}
+
+// 名单渲染签名（2026-11-29）。5 秒一次轮询，绝大多数时候名单一个字都没变，
+// 原来照样把 1391 行 innerHTML 重写一遍（实测 489ms）。这里把「会让行长什么样」的字段
+// 拼成一条串，没变就直接跳过，只更新顶部的心跳/计数。
+// 包含顺序、筛选、视图、可见列 —— 这几项任何一项变了都必须重建。
+function wvListSig(rows, cols) {
+    const parts = [
+        wvState.view, wvState.filter, wvState.sortKey, wvState.sortDir,
+        cols.map((c) => c.key).join(','),
+        // 「13 分钟前」这类相对文案本来靠每 5 秒整表重绘刷新；跳过重绘后会冻在「刚刚」。
+        // 把分钟桶放进签名：跨一分钟才重绘一次（200 行约 40ms），文案精度到分钟够用。
+        Math.floor(Date.now() / 60000),
+        // 界面显示项开关也影响卡片/单元格内容，改开关时要重绘
+        ['status', 'level', 'freq', 'tags', 'works', 'dl', 'tier', 'stopTag', 'when', 'watchBadge']
+            .map((f) => (uiOn('watch', f) ? 1 : 0)).join(''),
+        // 这两项不改签名的话，改了不重绘：封面显示模式（卡片的 cm-* 类）、
+        // 回探天数（「每 N 天回探一次」写在 title 里）
+        state.coverMode || '',
+        (wvState.settings && wvState.settings.no_api_probe_days) || 7,
+    ];
+    for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        parts.push(r.uid, r.nickname, r.enabled ? 1 : 0, r.tier || '', r.downloads || 0,
+            r.works || 0, r.last_scan || '', r.next_check || '', r.fails || 0,
+            r.bulk ? 1 : 0, r.probe_at || '', r.in_lib ? 1 : 0, r.interval || '',
+            r.no_api ? 1 : 0, r.cover || '', r.level || '', r.freq || '', r.status || '',
+            r.starred ? 1 : 0, (r.tags || []).join('\u0001'));
+    }
+    return parts.join('\u0002');
+}
+
+// 顶部那句「共 N 位 · 按… · 已显示 X」
+function wvUpdateListHint(rows, rowsAll) {
+    const hint = document.getElementById('wvTblHint');
+    if (!hint) return;
+    const base = (rows.length === rowsAll.length
+        ? ('共 ' + rowsAll.length + ' 位')
+        : ('筛出 ' + rows.length + ' / ' + rowsAll.length + ' 位'))
+        + ' · 按' + (WV_SORTS[wvState.sortKey] || WV_SORTS.recent).label
+        + (wvState.sortDir === 1 ? '↓' : '↑');
+    const shown = Math.min(wvState.rendered, rows.length);
+    if (shown < rows.length) {
+        // 分片后要让人一眼看出「不是只剩这么多」，并给一个一次铺满的出口
+        // （1391 行一次铺 400ms+，所以默认只铺 200 行；急着一览的人自己点）
+        hint.innerHTML = escapeHtml(base + ' · 已显示 ' + shown + ' / ' + rows.length) +
+            ' · <a href="javascript:;" onclick="wvShowAll();return false;">显示全部</a>';
+    } else {
+        hint.textContent = base;
+    }
+}
+
+// 「显示全部」：把剩下的行一次铺完（约 400ms 一次性代价，用户主动点的）
+function wvShowAll() {
+    const n = (wvState.rows || []).length;
+    if (!n) return;
+    wvState.rendered = n;
+    wvState.listSig = '';   // 强制重建，让 wvRenderTable 按新行数铺
+    wvRender();
+}
+
+// 滑到接近底部就把下一批行追加进去（只 append，不重建已铺好的行）
+function wvAppendRows() {
+    const rows = wvState.rows || [];
+    if (!rows.length || wvState.rendered >= rows.length) return;
+    const end = Math.min(wvState.rendered + WV_PAGE, rows.length);
+    if (wvState.view === 'card') {
+        const box = document.getElementById('wvCards');
+        if (!box) return;
+        box.insertAdjacentHTML('beforeend', rows.slice(wvState.rendered, end).map(wvCardHtml).join(''));
+        observeThumbs(box);   // 同一元素重复 observe 是幂等的，不会重复注册
+    } else {
+        const tb = document.getElementById('wvTbody');
+        if (!tb) return;
+        const html = rows.slice(wvState.rendered, end).map((r) => wvRowHtml(r, wvState.cols)).join('');
+        // insertAdjacentHTML 只解析新增这一批，不碰已有的行
+        tb.insertAdjacentHTML('beforeend', html);
+    }
+    wvState.rendered = end;
+    wvUpdateListHint(rows, wvState.rowsAll);
+}
+
 function wvRenderTable(rowsAll) {
     const tb = document.getElementById('wvTbody');
     if (!tb) return;
     const rows = wvSortRows(rowsAll.filter((r) => wvMatch(r, wvState.filter)));
-    const hint = document.getElementById('wvTblHint');
-    if (hint) {
-        hint.textContent = (rows.length === rowsAll.length
-            ? ('共 ' + rowsAll.length + ' 位')
-            : ('筛出 ' + rows.length + ' / ' + rowsAll.length + ' 位'))
-            + ' · 按' + (WV_SORTS[wvState.sortKey] || WV_SORTS.recent).label
-            + (wvState.sortDir === 1 ? '↓' : '↑');
-    }
+    const cols = WV_TABLE_COLS.filter((c) => c.always || uiOn('watch', c.field));
+    wvState.rows = rows;
+    wvState.rowsAll = rowsAll;
+    wvState.cols = cols;
+    // 2026-11-29：签名没变就整块跳过。5 秒一次轮询里名单绝大多数时候一个字都没变，
+    // 原来照样重写 1391 行 innerHTML（实测 489ms），滚动时撞上就是明显掉帧。
+    // 不能只看 rendered —— 首次进来 rendered 还是 0，必须真渲染一遍。
+    const sig = wvListSig(rows, cols);
+    if (sig === wvState.listSig && wvState.rendered > 0) { wvUpdateListHint(rows, rowsAll); return; }
+    wvState.listSig = sig;
+    // 数据变化重建时保留用户已经滑出来的行数：只铺 200 行会让内容高度骤降、
+    // 滚动条直接跳走（分片渲染后必须这么处理）
+    wvState.rendered = Math.min(Math.max(wvState.rendered, WV_PAGE), rows.length);
+    wvUpdateListHint(rows, rowsAll);
 
-    // 显示模式：横栏（表格）/ 卡片。两块都留着，只切显隐 —— 切回来时不用重建 DOM。
+    // 显示模式：横栏（表格）/ 卡片。2026-11-29 起只渲染当前这一份 ——
+    // 原来两块都建，表格模式下也白建 1391 张作者卡（1390 个 <img>，约 2 万节点），
+    // 滚动的合成、命中测试全被这些看不见的节点拖着。切视图时另一块直接清空。
     const isCard = wvState.view === 'card';
     const tw = document.getElementById('wvTableWrap');
     const cw = document.getElementById('wvCardsWrap');
     if (tw) tw.classList.toggle('hidden', isCard);
     if (cw) cw.classList.toggle('hidden', !isCard);
+    // 表格吸顶偏移（内部按窗口宽度缓存，不会每次强制布局）
+    wvSyncStickyTop();
     document.querySelectorAll('.wv-vswitch button').forEach((b) => {
         b.classList.toggle('active', b.dataset.view === wvState.view);
     });
@@ -12297,143 +12545,34 @@ function wvRenderTable(rowsAll) {
     const emptyMsg = rowsAll.length ? '当前筛选没有匹配的作者' : '名单是空的，先在上面加几位';
     // 列按「设置 → 界面显示项 → 追更页」走：作者和操作两列永远在，其余可关。
     // 关一列不只是藏起来 —— 表头、colgroup 宽度、空态 colspan 都要跟着重算，
-    // 否则会留下一条没有标题的空白列（比不显示更难看）。
-    const cols = WV_TABLE_COLS.filter((c) => c.always || uiOn('watch', c.field));
-    wvBuildTableHead(cols);
+    // 否则会留下一条没有标题的空白列（比不显示更难看）。cols 在函数开头已算好。
     const nCol = cols.length;
-    // 横栏这边保留这张表（卡片模式下它被隐藏，但数据还留着）
-    if (!rows.length) {
+    if (!isCard) wvBuildTableHead(cols);
+    // 横栏：只铺前 wvState.rendered 行，其余的滑到底再追加（wvAppendRows）。
+    // 一次铺 1391 行实测 489ms，而一屏只有二十来行 —— 没必要为看不见的行付这笔钱。
+    if (isCard) {
+        // 卡片模式下不建表格 DOM：隐藏的节点一样要吃内存和命中测试
+        tb.innerHTML = '';
+    } else if (!rows.length) {
         tb.innerHTML = '<tr><td colspan="' + nCol + '" class="wv-empty">' + emptyMsg + '</td></tr>';
     } else {
-        tb.innerHTML = rows.map((r) => {
-            const st = wvTierTag(r);
-            const stop = wvStopTag(r);
-            const extra = r.fails ? ' <span class="wv-tag off" title="失败重试中">' + r.fails + ' 失败</span>' : '';
-            const bulkTag = r.bulk ? ' <span class="wv-tag cool" title="正在把这位作者的历史作品整体补一遍；日志里会反复出现属于正常">全量中</span>' : '';
-
-            // 名字包成 <a>：中键 / Ctrl+点击可以「在新标签打开」，左键走应用内详情页
-            const href = '/#author=' + encodeURIComponent(r.uid);
-            const nm = r.in_lib
-                ? '<a class="wv-nm" href="' + href + '" data-uid="' + escapeHtml(r.uid) + '" title="打开「' +
-                  escapeHtml(r.nickname) + '」的主页"><b>' + escapeHtml(r.nickname) + '</b><i class="go">↗</i></a>'
-                : '<span class="wv-nm" title="还不在本地作品库里，暂时没有主页可跳"><b>' +
-                  escapeHtml(r.nickname) + '</b></span>';
-
-            // 「检查」一列叠两行：上次查过 / 下次大概什么时候。
-            // 停用的行第二行显示「下次自动探测」—— 停用不等于不管，到点回探一枪。
-            const _probeDays = (wvState.settings && wvState.settings.no_api_probe_days) || 7;
-            const nextTxt = r.enabled
-                ? (r.next_check ? wvAgo(r.next_check) : '—')
-                : (r.probe_at ? wvAgo(r.probe_at) + '探' : '—');
-            const nextTip = r.enabled
-                ? '下次检查'
-                : (r.probe_at ? '下次自动探测（停用的作者每 ' + _probeDays + ' 天回探一次，探到作品自动恢复）'
-                              : '已停用，没有安排自动探测（可以点「探测」手动查一次）');
-            // 悬停里给到秒：用户要的是「作品发布时间精确到秒」，那也是分档的依据
-            const when = '<div class="wv-when">' +
-                '<span class="wv-when-l" title="上次检查：' + escapeHtml(r.last_scan || '—') + '">' +
-                    escapeHtml(wvShortTime(r.last_scan)) + '</span>' +
-                '<span class="wv-when-n" title="' + escapeHtml(nextTip) + '">' + nextTxt + '</span>' +
-                '</div>';
-
-            const lastPostTip = '最新作品发布于 ' + wvStamp(r.last_post) +
-                '（分档就是按这个时间算的，精确到秒）';
-            // 单元格按当前可见列拼，顺序和表头一致
-            const cell = {
-                name: '<td>' + nm + (r.in_lib ? '' : ' <span class="wv-tag off">不在库</span>') + '</td>',
-                works: '<td class="wv-num">' + (r.works || 0) + '</td>',
-                dl: '<td class="wv-num">' + (r.downloads || '—') + '</td>',
-                when: '<td>' + when + '</td>',
-                tier: '<td><span title="' + escapeHtml(lastPostTip) + '">' + st + '</span></td>',
-                state: '<td>' + (stop ? stop
-                    : (r.tier === 'fixed'
-                        ? '<span class="wv-tag fix" title="定档：按你指定的固定间隔查，不按活跃度分档"><i class="wv-dot"></i>定档</span>'
-                        : '<span class="wv-tag ok" title="在追更名单里，按档位正常查新作品"><i class="wv-dot"></i>追更中</span>')) +
-                    bulkTag + extra + '</td>',
-                ops: '<td class="wv-ops">' +
-                    '<button class="btn btn-mini" data-act="probe" data-uid="' + escapeHtml(r.uid) + '"' +
-                        ' title="立刻查一次这位作者（停用的也能查；因扫不到被停用的，查到作品会自动恢复追更）">探测</button>' +
-                    '<button class="btn btn-mini" data-act="toggle" data-uid="' + escapeHtml(r.uid) + '">' +
-                        (r.enabled ? '停用' : '启用') + '</button>' +
-                    '<button class="btn btn-mini" data-act="remove" data-uid="' + escapeHtml(r.uid) + '">移出</button>' +
-                '</td>',
-            };
-            return '<tr class="wv-link' + (r.enabled ? '' : ' wv-off') + '" data-uid="' + escapeHtml(r.uid) + '" tabindex="0">' +
-                cols.map((c) => cell[c.key] || '').join('') + '</tr>';
-        }).join('');
+        tb.innerHTML = rows.slice(0, wvState.rendered).map((r) => wvRowHtml(r, cols)).join('');
     }
 
-    // 卡片
+    // 卡片（2026-11-15 用户要求：长得跟主页作者卡一样，带封面；结构见 wvCardHtml）
+    // 2026-11-29：只在卡片模式下建 DOM，表格模式下清空 —— 隐藏的 1391 张卡一样吃内存和命中测试
     const box = document.getElementById('wvCards');
     if (!box) return;
+    if (!isCard) {
+        box.innerHTML = '';
+        return;
+    }
     if (!rows.length) {
         box.innerHTML = '<div class="wv-empty">' + emptyMsg + '</div>';
         return;
     }
-    // 2026-11-15 用户要求：卡片模式要长得跟**主页作者卡**一样（带作者封面），
-    // 不是现在这种纯文字小方块。所以直接复用 .author-card / .author-cover /
-    // .author-info / .author-tags 这套结构和类名，视觉上跟「全部作者」逐像素一致；
-    // .wv-citem 只是留作点击/键盘事件的钩子（别删，见 bindWatchEvents）。
-    box.innerHTML = rows.map((r) => {
-        const stop = wvStopTag(r);
-        const nextTxt = r.enabled
-            ? (r.next_check ? wvAgo(r.next_check) + '查' : '—')
-            : (r.probe_at ? wvAgo(r.probe_at) + '探' : '停用中');
-        const star = r.starred ? '⭐' : '';
-        const cover = coverUrlFrom(r.cover);
-        const coverHtml = cover
-            ? `<img class="author-cover cm-${state.coverMode}" src="${cover}" loading="lazy" alt="" onerror="coverBroken(this)">`
-            : `<div class="author-cover placeholder cm-${state.coverMode}" style="display:flex;align-items:center;justify-content:center;font-size:32px">📱</div>`;
-        // 徽章：账号状态 / 等级 / 频率 / 标签，四项各自独立开关（2026-11-15 用户要求分开）
-        const chips = [
-            uiOn('watch', 'status') ? statusTagHtml(r.status) : '',
-            uiOn('watch', 'level') ? levelTagHtml(r.level) : '',
-            uiOn('watch', 'freq') ? freqTagHtml(r.freq, r.status) : '',
-            ...(uiOn('watch', 'tags')
-                ? sortTags(r.tags || []).map((t) => `<span class="mini-tag">${escapeHtml(t)}</span>`)
-                : []),
-        ].filter(Boolean).join('');
-        // 「N 作品 · 追更 M」「下次 …」两项也各自受开关控制（只留名字的极简模式）
-        const nums = [
-            uiOn('watch', 'works') ? (r.works || 0) + ' 作品' : '',
-            uiOn('watch', 'dl') ? '追更 ' + (r.downloads || 0) : '',
-        ].filter(Boolean).join(' · ');
-        // 档位 / 停用标签各算一份，调用方拼就行（开关是分开的，2026-11-15）
-        const tierHtml = uiOn('watch', 'tier') ? wvTierTag(r) : '';
-        const stopHtml = (uiOn('watch', 'stopTag') && stop) ? stop : '';
-        return '<div class="author-card wv-citem wv-ccard' + (r.enabled ? '' : ' wv-off') +
-            '" data-uid="' + escapeHtml(r.uid) + '" tabindex="0">' +
-            (uiOn('watch', 'watchBadge')
-                ? '<span class="watch-badge' + (r.enabled ? '' : ' off') + '" title="' +
-                    (r.enabled ? '在追更名单里：发新作品会自动下载'
-                               : '在追更名单里但已停用：不自动查新作品，可以手动探测或重新启用') + '">' +
-                    (r.enabled ? '追更' : '已停用') + '</span>'
-                : '') +
-            coverHtml +
-            '<div class="author-info">' +
-                '<div class="author-name">' + star + escapeHtml(r.nickname) +
-                    ((tierHtml || stopHtml)
-                        ? '<span class="wv-cc-tier">' + tierHtml + stopHtml + '</span>' : '') +
-                    '</div>' +
-                (nums ? '<div class="author-meta" title="本地作品 ' + (r.works || 0) + ' 个，追更下载 ' +
-                    (r.downloads || 0) + ' 条">' + nums + '</div>' : '') +
-                '<div class="author-meta" title="最新作品发布于 ' + wvStamp(r.last_post) +
-                    '（分档按这个时间，精确到秒）">最新 ' + wvStamp(r.last_post) + '</div>' +
-                (chips ? '<div class="author-tags">' + chips + '</div>' : '') +
-                (uiOn('watch', 'when')
-                    ? '<div class="wv-cc-sub" title="' + (r.enabled ? '下次检查' : '下次自动探测') + '">下次 ' +
-                        nextTxt + (r.bulk ? ' · <span class="wv-ci-bulk">全量中</span>' : '') +
-                        (r.fails ? ' · ' + r.fails + ' 失败' : '') + '</div>'
-                    : '') +
-                '<div class="wv-ci-ops">' +
-                    '<button class="btn btn-mini" data-act="probe" data-uid="' + escapeHtml(r.uid) + '" title="立刻查一次">探测</button>' +
-                    '<button class="btn btn-mini" data-act="toggle" data-uid="' + escapeHtml(r.uid) + '">' +
-                        (r.enabled ? '停用' : '启用') + '</button>' +
-                    '<button class="btn btn-mini" data-act="remove" data-uid="' + escapeHtml(r.uid) + '">移出</button>' +
-                '</div>' +
-            '</div></div>';
-    }).join('');
-    // 封面是懒加载的，复用全站那个观察器；不调的话图不会出来
+    box.innerHTML = rows.slice(0, wvState.rendered).map(wvCardHtml).join('');
+    // 封面是懒加载的，复用全站那个观察器；只观察刚建出来的这一批
     observeThumbs(box);
 }
 
@@ -12527,6 +12666,27 @@ function wvRenderLog(d) {
 function wvBindOnce() {
     if (wvState.bound) return;
     wvState.bound = true;
+
+    // 2026-11-29 滚动相关的两件事（只绑一次，passive 必须带 —— 否则浏览器要等 JS
+    // 判完「会不会 preventDefault」才肯滚，滚轮会发黏）：
+    //   ① 记录最近一次滚动时刻：5 秒轮询撞上滚动时先不重建（见 wvPull）
+    //   ② 滑到接近底部就追加下一批行（分片渲染，见 wvAppendRows）
+    const wvScroller = document.querySelector('.content');
+    let wvScrollIdle = 0;
+    if (wvScroller) {
+        wvScroller.addEventListener('scroll', () => {
+            wvState.scrollAt = Date.now();
+            if (state.view !== 'watch') return;
+            if (wvScroller.scrollHeight - wvScroller.scrollTop - wvScroller.clientHeight < 900) {
+                wvAppendRows();
+            }
+            clearTimeout(wvScrollIdle);
+            wvScrollIdle = setTimeout(() => {
+                // 停手了：把滚动期间攒下的那次重建补上
+                if (wvState.pending) { wvState.pending = false; wvRender(); }
+            }, 220);
+        }, { passive: true });
+    }
 
     // 名单：整行可点进详情；行内按钮优先。
     // 横栏（tbody）和卡片（#wvCards）用的是同一套 data-act / data-uid，绑同一份逻辑。

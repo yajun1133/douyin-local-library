@@ -72,7 +72,8 @@ try {
         + ' ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml, ncRenderScope,'
         + ' watchBarHtml, WATCH_FREQS, ndMergeItem, afOptions, afVisible, afRowText,'
         + ' afPutParams, afSentence, watchFixOptions, watchFixVisible,'
-        + ' filesState, renderFilesTabs, dashState, dashViewHtml, dashSeries, dashShiftDay };';
+        + ' filesState, renderFilesTabs, dashState, dashViewHtml, dashSeries, dashShiftDay,'
+        + ' wvState, wvCardHtml, wvRowHtml, wvListSig, WV_PAGE, wvAppendRows };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
     console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
@@ -119,6 +120,11 @@ chk('没有 undefined', r.indexOf('undefined') < 0, r.match(/.{20}undefined.{20}
 Object.keys(T.uiFields.authors).forEach((k) => { T.uiFields.authors[k] = true; });
 
 console.log('\n[4] 追更卡片：作者封面 + 徽章 + 状态');
+// 2026-11-29：卡片和表格改成「只渲染当前视图」，测卡片必须先把显示模式切到 card，
+// 否则 #wvCards 是空的（表格模式下故意不建卡片 DOM）。
+T.wvState.view = 'card';
+T.wvState.rendered = 0;
+T.wvState.listSig = '';
 const W = { uid: 'u2', nickname: '追更作者', enabled: true, works: 88, downloads: 5,
     last_post: Math.floor(Date.now() / 1000) - 3600, next_check: Date.now() / 1000 + 600,
     tier: 'hot', last_scan: '2026-11-15 12:00:00', in_lib: true, fails: 0, bulk: false,
@@ -163,6 +169,31 @@ chk('追更下载数没了', card2.indexOf('追更 5') < 0, '');
 chk('「下次 …」没了', card2.indexOf('下次') < 0, '');
 chk('封面 / 名字还在', /author-cover/.test(card2) && card2.indexOf('追更作者') >= 0, '');
 Object.keys(T.uiFields.watch).forEach((k) => { T.uiFields.watch[k] = true; });
+
+console.log('\n[4b] 追更名单：只渲染当前视图 + 分片首屏（2026-11-29 滚动性能）');
+T.wvState.view = 'table';
+T.wvState.rendered = 0;
+T.wvState.listSig = '';
+T.wvRenderTable([W]);
+const tblHtml = (cells['wvTbody'] || {}).innerHTML || '';
+const cardHtmlTab = (cells['wvCards'] || {}).innerHTML || '';
+chk('表格模式：表格有行', /wv-link/.test(tblHtml), tblHtml.slice(0, 120));
+chk('表格模式：不建卡片 DOM（省约 2 万节点）', cardHtmlTab === '', cardHtmlTab.slice(0, 120));
+// 450 位作者：首屏只该铺 WV_PAGE 行，剩下的等滚动追加
+const many = [];
+for (let i = 0; i < 450; i++) many.push(Object.assign({}, W, { uid: 'n' + i, nickname: '作者' + i }));
+T.wvState.rendered = 0;
+T.wvState.listSig = '';
+T.wvRenderTable(many);
+const manyHtml = (cells['wvTbody'] || {}).innerHTML || '';
+chk('首屏只铺 ' + T.WV_PAGE + ' 行（不是 450）',
+    (manyHtml.match(/wv-link/g) || []).length === T.WV_PAGE,
+    (manyHtml.match(/wv-link/g) || []).length);
+// 同一份数据再渲染一次：签名没变就该一次 innerHTML 都不写（5 秒轮询的常态）
+cells['wvTbody'].innerHTML = 'SENTINEL';
+T.wvRenderTable(many);
+chk('签名没变时根本不碰 DOM（5 秒轮询不再重写整表）',
+    cells['wvTbody'].innerHTML === 'SENTINEL', String(cells['wvTbody'].innerHTML).slice(0, 40));
 
 console.log('\n[5b] 老版本键迁移：chips / state 拆成新粒度');
 // 模拟「今天早些时候那版」存下来的 localStorage

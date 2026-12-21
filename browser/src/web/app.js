@@ -10699,7 +10699,7 @@ const DASH_RANGES = [
 ];
 
 // 仪表盘自己的状态：和 filesState 独立（文件管理页不再管图表）
-let dashState = { data: null, err: '', range: 30, rows: [] };
+let dashState = { data: null, err: '', range: 30, rows: [], health: null };
 
 function dashPad2(n) { return (n < 10 ? '0' : '') + n; }
 
@@ -10744,19 +10744,20 @@ async function refreshDashboard() {
     const body = document.getElementById('dashBody');
     if (!body) return;
     if (!dashState.data) body.innerHTML = dashViewHtml();
-    try {
-        const d = await fetch('/api/files/publish_stats').then((r) => r.json());
-        if (d && d.ok) {
-            dashState.data = d;
-            dashState.err = '';
-        } else {
-            dashState.data = null;
-            dashState.err = (d && d.error) || '接口没返回数据';
-        }
-    } catch (e) {
+    // 2026-11-29：右边那块「账号状态占比」的数据在 /api/data_health（用户标注的 statuses），
+    // 和发布分布不是一个接口，并行拉，别让两块互相等。
+    const [pub, health] = await Promise.all([
+        fetch('/api/files/publish_stats').then((r) => r.json()).catch(() => null),
+        fetch('/api/data_health').then((r) => r.json()).catch(() => null),
+    ]);
+    if (pub && pub.ok) {
+        dashState.data = pub;
+        dashState.err = '';
+    } else if (!dashState.data) {
         dashState.data = null;
-        dashState.err = e.message || '网络错误';
+        dashState.err = (pub && pub.error) || '接口没返回数据';
     }
+    dashState.health = (health && health.ok) ? health : null;
     renderDashboard();
 }
 
@@ -10797,11 +10798,12 @@ function setDashRange(k) {
 function dashViewHtml() {
     const st = dashState;
     if (!st.data) {
-        return `<div class="dash-card">
+        return `<div class="dash-layout"><div class="dash-main"><div class="dash-card">
             <div class="dash-head"><div class="dash-head-text">
                 <h3 class="dash-title">作品发布分布</h3>
                 <p class="dash-sub">${st.err ? '读取失败：' + escapeHtml(st.err) + '（点右上角刷新重试）' : '读取中…'}</p>
-            </div></div></div>`;
+            </div></div></div></div>
+            <aside class="dash-side">${dashStatusRingHtml()}</aside></div>`;
     }
     const p = st.data;
     const rows = dashSeries();
@@ -10837,7 +10839,9 @@ function dashViewHtml() {
     const ranges = DASH_RANGES.map(([k, t]) => `<button class="dash-range${Number(st.range) === k ? ' active' : ''}"
         onclick="setDashRange(${k})">${t}</button>`).join('');
 
-    return `<div class="dash-card">
+    return `<div class="dash-layout">
+    <div class="dash-main">
+    <div class="dash-card">
         <div class="dash-head">
             <div class="dash-head-text">
                 <h3 class="dash-title">作品发布分布</h3>
@@ -10860,7 +10864,86 @@ function dashViewHtml() {
         <div class="dash-metric"><div class="dash-mv">${fmtBytes(spanB)}</div><div class="dash-mk">这段体积 · 占全库 ${share.toFixed(1)}%</div></div>
     </div>
     <p class="dash-foot">横轴是<b>作品发布的日子</b>，不是我们下载的日子 —— 每根柱子 = 那天发布、并且已经存进库的作品，
-        最近几根的高度就是追更当天的收获。鼠标放到柱子上看体积。</p>`;
+        最近几根的高度就是追更当天的收获。鼠标放到柱子上看体积。</p>
+    </div>
+    <aside class="dash-side">${dashStatusRingHtml()}</aside>
+    </div>`;
+}
+
+// ===== 账号状态占比环形图（2026-11-29 用户要求：仪表盘右边一个圆圈样式的扇形图）=====
+// 画法：一圈 <circle> 用 stroke-dasharray 切成若干段，天然是扇形，不用手算弧线路径。
+// 颜色和作者列表里的状态标签同一套（.mini-tag.st-*），保证「红色 = 禁言/封号」两处一致。
+const STATUS_RING = [
+    ['normal', '正常', '#16a34a'],
+    ['stale', '停更/偶更', '#d97706'],
+    ['banned', '禁言/封号', '#dc2626'],
+    ['bored', '不好看了', '#0891b2'],
+    ['selling', '卖号', '#7c3aed'],
+    ['gone', '注销', '#64748b'],
+    ['todo', '待修改', '#ea580c'],
+    ['private', '私密账号', '#2563eb'],
+    ['other', '其他', '#94a3b8'],
+];
+
+function dashStatusRingHtml() {
+    const h = dashState.health;
+    const head = (sub) => `<div class="dash-head"><div class="dash-head-text">
+            <h3 class="dash-title">账号状态占比</h3>
+            <p class="dash-sub">${sub}</p>
+        </div></div>`;
+    if (!h) {
+        return `<div class="dash-card dash-ring-card">${head('读取中…')}</div>`;
+    }
+    // 归一到固定 9 个键：老数据里的「封号」「停更」也并进对应档（和列表标签同一套 statusKey 判定）
+    const raw = h.statuses || {};
+    const acc = {};
+    Object.keys(raw).forEach((name) => {
+        const k = statusKey(name) || 'other';
+        acc[k] = (acc[k] || 0) + (Number(raw[name]) || 0);
+    });
+    const total = Object.keys(acc).reduce((s, k) => s + acc[k], 0);
+    const totalAcc = Number(h.accounts) || 0;
+    if (!total) {
+        return `<div class="dash-card dash-ring-card">${head('还没有标过状态的账号')}
+            <p class="dash-ring-empty">在作者详情页或列表里给账号标上状态（正常 / 私密账号 / 禁言封号…），
+            这里就按占比画出来。</p></div>`;
+    }
+    const R = 56;
+    const SW = 22;
+    const C = 2 * Math.PI * R;
+    const gap = total > 1 ? 2 : 0;          // 段与段之间留 2px 缝，像扇形分块
+    let off = 0;
+    const arcs = STATUS_RING.filter(([k]) => acc[k]).map(([k, label, color]) => {
+        const n = acc[k];
+        const len = n / total * C;
+        const draw = Math.max(1.4, len - gap);
+        const seg = `<circle class="dash-ring-seg" r="${R}" cx="80" cy="80" fill="none" stroke="${color}"
+            stroke-width="${SW}" stroke-dasharray="${draw.toFixed(2)} ${(C - draw).toFixed(2)}"
+            stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 80 80)">
+            <title>${escapeHtml(label)} ${dashFmt(n)} 位 · ${(n / total * 100).toFixed(1)}%</title>
+        </circle>`;
+        off += len;
+        return seg;
+    }).join('');
+    const legend = STATUS_RING.filter(([k]) => acc[k]).map(([k, label, color]) => {
+        const n = acc[k];
+        return `<div class="dash-lg-row">
+            <i class="dash-lg-dot" style="background:${color}"></i>
+            <span class="dash-lg-name">${escapeHtml(label)}</span>
+            <b class="dash-lg-n">${dashFmt(n)}</b>
+            <span class="dash-lg-pct">${(n / total * 100).toFixed(1)}%</span>
+        </div>`;
+    }).join('');
+    const unlabeled = Math.max(0, totalAcc - total);
+    return `<div class="dash-card dash-ring-card">
+        ${head(`已标注 ${dashFmt(total)} 位 · 占全部 ${totalAcc ? (total / totalAcc * 100).toFixed(1) : 0}%`)}
+        <div class="dash-ring-wrap">
+            <svg class="dash-ring" viewBox="0 0 160 160" role="img" aria-label="账号状态占比">${arcs}</svg>
+            <div class="dash-ring-center"><b>${dashFmt(total)}</b><span>位已标注</span></div>
+        </div>
+        <div class="dash-legend">${legend}</div>
+        ${unlabeled ? `<p class="dash-ring-foot">另有 <b>${dashFmt(unlabeled)}</b> 位还没标状态，不计入占比</p>` : ''}
+    </div>`;
 }
 
 // 悬停：贴着柱子顶出一个小气泡，写清「几个作品 / 多大 / 占全库多少」。

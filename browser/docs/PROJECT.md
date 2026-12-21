@@ -928,6 +928,14 @@ PY="C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.ex
 
 > 2026-11-19 整理：本节**只留 2026-11-06 之后**的改动（按时间倒序）。更早的条目原样搬到 [`archive/CHANGELOG-2026-11-05之前.md`](archive/CHANGELOG-2026-11-05之前.md)；更早的逐版本明细还在 `本地 _archive/ 下的历史详述（含真实账号信息，未随仓库发布）`。
 
+- **2026-11-29 仪表盘右侧新增「账号状态占比」环形图**
+  ① **需求**（用户原话）：「仪表盘右边加一个圆圈样式的扇形图，里面是各种账号状态作者的占比」。
+  ② **数据**：不新增接口，直接复用 `/api/data_health` 的 `statuses` + `accounts`（设置页「数据体检」早就在用同一个接口），`refreshDashboard()` 里和 `/api/files/publish_stats` **并行**拉。状态名先用 `statusKey()` 归一（`禁言/封号`→`banned`、老数据里的 `封号`/`停更` 也并进对应档），和图例/列表标签**同一套判定**。
+  ③ **画法**：SVG 一圈 `<circle>` 用 `stroke-dasharray` 切段（`stroke-width` 22 + `fill:none` = 圆环），每段 `stroke-dashoffset` 依次累加，`transform="rotate(-90 80 80)"` 从 12 点开始；段间留 2px 缝。**不引入 canvas、不加依赖**，和右边那张发布分布图的思路一致。颜色沿用状态标签（`.mini-tag.st-*`）那 8 个色值，保证「红 = 禁言/封号」两处一致。hover 用 SVG 原生 `<title>`，整圈 hover 时其余段变淡、当前段高亮。
+  ④ **口径（关键）**：占比按**已标注的 973 位**算，不把 1674 位「未标注」画成一大段灰环 —— 否则 63% 的灰块会把真正的状态分布挤成一小撮。卡片刻意写了「已标注 973 位 · 占全部 36.8%」，底部再补一句「另有 1,674 位还没标状态，不计入占比」。一个都没标时走空态文案，不画空环。
+  ⑤ **布局**：`dashViewHtml` 外层改成 `.dash-layout`（`grid-template-columns: minmax(0,1.7fr) minmax(290px,1fr)`），左边原「发布分布 + 四个指标 + 脚注」整块不动，右边 `<aside class="dash-side">`。`@media (max-width: 980px)` 单列，环形图掉到下面。
+  ⑥ **验证**：CDP 真页面 → 两栏 `605.7px / 356.3px`、8 段、8 行图例、中心 `973`、首行「正常 126 12.9%」；860px 宽 → 单列且环形不变形。`selftest_ui [16]` 新增 7 项（含空态），全套通过。
+
 - **2026-11-29 「获取最近收藏」并入「批量获取资料」，页面改成顶部三个页签**
   ① **需求**（用户原话）：「把『获取最近收藏』整合到『批量获取资料』那里，然后将『批量获取资料』像文件管理界面那样，整合成最上面一排按钮」。
   ② **改法**：删掉侧边栏「获取最近收藏」入口和独立的 `#favoritesView` section；`#batchView` 里加 `#batchTabs`（复用「文件管理」那套 chip：`.files-tab` 加 `.batch-tab` 别名），下面三个 `.batch-tabpane`：`paneProfile`（资料获取：设置 + 待确认/补全/失败/已处理）、`paneNc`（新作品检测，从原来第三块搬过来）、`paneFav`（最近收藏，原来的来源/条数 + 结果区）。头部那排「开始获取 / 数作品 / 查发布时间」加了 `id=batchHeadOps`，**只在资料获取页签显示**（另两块自带「开始」按钮）。`openBatchView(tab)` 支持指定页签；`openFavoritesView()` 保留函数名、内部转发 `openBatchView('fav')`；从收藏结果点作者进详情，返回走 `returnView='batch'` + `batchViewState.tab='fav'`，`backToList` 的 batch 分支只切显隐不重置内容。

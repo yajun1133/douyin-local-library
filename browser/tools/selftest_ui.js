@@ -73,6 +73,7 @@ try {
         + ' watchBarHtml, WATCH_FREQS, ndMergeItem, afOptions, afVisible, afRowText,'
         + ' afPutParams, afSentence, watchFixOptions, watchFixVisible,'
         + ' filesState, renderFilesTabs, dashState, dashViewHtml, dashSeries, dashShiftDay,'
+        + ' dashStatusRingHtml,'
         + ' wvState, wvCardHtml, wvRowHtml, wvListSig, WV_PAGE, wvAppendRows,'
         + ' cacheRowHtml, saveCacheCap, BATCH_TABS, BATCH_TAB_PANES, batchViewState,'
         + ' renderBatchViewTabs };';
@@ -667,6 +668,20 @@ chk('当前页签带 active', /class="batch-tab active"[^>]*data-tab="profile"/.
 chk('页签文案不带 emoji（和文件管理一致）', !/[\u{1F300}-\u{1FAFF}]/u.test(tabHtml), '');
 sandbox.document.getElementById = prevGetT;
 sandbox.document.querySelectorAll = prevQsaT;
+
+console.log('\n[16] 仪表盘右边的账号状态环形图（2026-11-29）');
+T.dashState.health = { accounts: 100, statuses: { '正常': 30, '禁言/封号': 20, '停更/偶更': 10, '私密账号': 5 } };
+const ring = T.dashStatusRingHtml();
+chk('画出了圆环（SVG 圆）', /class="dash-ring"/.test(ring) && /<circle/.test(ring), ring.slice(0, 160));
+chk('段数 = 有数据的状态数（4）',
+    (ring.match(/dash-ring-seg/g) || []).length === 4, (ring.match(/dash-ring-seg/g) || []).length);
+chk('中心写已标注总数 65', /<b>65<\/b>/.test(ring), '');
+chk('图例 4 行', (ring.match(/dash-lg-row/g) || []).length === 4, '');
+chk('未标注数量单独提示（35 位）', /另有 <b>35<\/b>/.test(ring), '');
+chk('没有 undefined / NaN', !/undefined|NaN/.test(ring), '');
+// 一段都没有时给的是空态，不是空环
+T.dashState.health = { accounts: 100, statuses: {} };
+chk('全都没标状态 → 空态文案', /还没有标过状态/.test(T.dashStatusRingHtml()), '');
 
 console.log('\n========================');
 if (FAIL.length) {

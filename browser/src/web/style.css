@@ -4308,7 +4308,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c214';
+    content: 'v20261115c215';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -8067,3 +8067,66 @@ details > summary:focus-visible {
    用 margin-left:auto 推到最右（原来是放在 view-header 里的，现在 header 那排按钮
    只对「资料获取」页签有意义，切走会收起）。 */
 .fav-spacer { margin-left: auto; }
+
+/* ===== 2026-11-29 仪表盘：左边发布分布，右边账号状态环形图 =====
+   用户要求「仪表盘右边加一个圆圈样式的扇形图，里面是各种账号状态作者的占比」。
+   环形图用 SVG 圆环（stroke-dasharray 切段），不放 <canvas> —— 这个项目没有构建链，
+   SVG 是纯字符串、缩放不失真、hover 用原生 <title>，和发布分布那张图的思路一致。 */
+.dash-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.7fr) minmax(290px, 1fr);
+    gap: 18px;
+    align-items: stretch;
+}
+.dash-main { min-width: 0; }
+.dash-side { min-width: 0; }
+
+.dash-ring-card { height: 100%; display: flex; flex-direction: column; }
+.dash-ring-wrap {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    margin: 16px 0 12px;
+}
+.dash-ring { width: 168px; height: 168px; overflow: visible; }
+/* 鼠标落在整圈上时其它段变淡，落在哪一段就哪一段高亮 —— 8 段挤在一起时容易看清是哪块 */
+.dash-ring:hover .dash-ring-seg { opacity: .35; }
+.dash-ring .dash-ring-seg { transition: opacity .12s; }
+.dash-ring .dash-ring-seg:hover { opacity: 1; }
+.dash-ring-center {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    pointer-events: none;
+}
+.dash-ring-center b {
+    font-size: 25px; font-weight: 750; color: var(--text);
+    font-variant-numeric: tabular-nums; letter-spacing: -.02em; line-height: 1.1;
+}
+.dash-ring-center span { margin-top: 2px; font-size: 11px; color: var(--text-muted); }
+
+.dash-legend { display: flex; flex-direction: column; gap: 7px; margin-top: 2px; }
+.dash-lg-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); }
+.dash-lg-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.dash-lg-name {
+    flex: 1 1 auto; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dash-lg-n { font-weight: 600; font-variant-numeric: tabular-nums; }
+.dash-lg-pct {
+    width: 46px; flex: none; text-align: right;
+    color: var(--text-muted); font-variant-numeric: tabular-nums;
+}
+.dash-ring-foot {
+    margin-top: auto; padding-top: 10px;
+    font-size: 11px; color: var(--text-muted); line-height: 1.6;
+}
+.dash-ring-empty {
+    margin-top: 14px; font-size: 12px; line-height: 1.7; color: var(--text-muted);
+}
+
+/* 窄屏：右边的环形图掉到下面去，别把左边那张图挤成一条 */
+@media (max-width: 980px) {
+    .dash-layout { grid-template-columns: minmax(0, 1fr); }
+    .dash-ring-card { height: auto; }
+}

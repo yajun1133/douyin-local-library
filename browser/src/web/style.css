@@ -4308,7 +4308,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c216';
+    content: 'v20261115c218';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -8161,4 +8161,58 @@ details > summary:focus-visible {
     .dash-svg.dash-anim rect { animation: none; }
     #dashBody.dash-in .dash-card { animation: none; }
     .dash-ring .dash-ring-seg { transition: opacity .12s; }
+}
+
+/* ===== 2026-11-30 仪表盘：追更体检条 + 维护中心 =====
+   体检条是一张「横着的卡片」，所以直接挂 .dash-card（能跟着入场动效一起上浮），
+   再用 .dash-bar 覆盖 padding 把它压扁。写在文件末尾才盖得住前面的 .dash-card。
+   档位胶囊没有新色值：直接复用追更页的 .wv-tag.boil… 一套，两处必须一致。 */
+.dash-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
+    padding: 12px 18px;
+    font-size: 12.5px; color: var(--text-muted);
+    cursor: pointer;
+    transition: border-color .15s, box-shadow .15s;
+}
+.dash-bar + .dash-layout { margin-top: 18px; }
+.dash-bar:hover { border-color: #ffd7c4; box-shadow: 0 2px 10px rgba(232, 85, 31, .07); }
+.dash-bar-dot { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; flex: none; }
+.dash-bar-dot.on { background: #16a34a; box-shadow: 0 0 0 3px rgba(22, 163, 74, .16); }
+.dash-bar-dot.off { background: #dc2626; box-shadow: 0 0 0 3px rgba(220, 38, 38, .14); }
+.dash-bar-t { font-size: 13px; font-weight: 650; color: var(--text); }
+.dash-bar-kv b { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
+.dash-bar-warn {
+    padding: 1px 7px; border-radius: 5px;
+    background: #fff1e6; color: #b3500f; font-weight: 500;
+}
+.dash-bar-tiers { display: flex; flex-wrap: wrap; gap: 5px; margin-left: auto; }
+
+.dash-maint { margin-top: 18px; }
+.dash-maint-grid {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px; margin-top: 16px;
+}
+.dash-mb {
+    display: flex; flex-direction: column; gap: 3px;
+    padding: 12px 14px;
+    border: 1px solid var(--border); border-radius: 10px;
+    background: var(--bg);
+    cursor: pointer;
+    transition: border-color .15s, transform .15s;
+}
+.dash-mb:hover { border-color: #ffd7c4; transform: translateY(-1px); }
+.dash-mb-static { cursor: default; }
+.dash-mb-static:hover { border-color: var(--border); transform: none; }
+.dash-mb-k { font-size: 11.5px; color: var(--text-muted); }
+.dash-mb-v {
+    font-size: 20px; font-weight: 700; color: var(--text);
+    font-variant-numeric: tabular-nums; letter-spacing: -.02em;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dash-mb-s { font-size: 11.5px; color: var(--text-muted); }
+.dash-mb-s b { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 860px) {
+    .dash-maint-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .dash-bar-tiers { margin-left: 0; }
 }

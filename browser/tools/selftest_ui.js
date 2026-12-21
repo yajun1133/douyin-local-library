@@ -73,7 +73,8 @@ try {
         + ' watchBarHtml, WATCH_FREQS, ndMergeItem, afOptions, afVisible, afRowText,'
         + ' afPutParams, afSentence, watchFixOptions, watchFixVisible,'
         + ' filesState, renderFilesTabs, dashState, dashViewHtml, dashSeries, dashShiftDay,'
-        + ' dashStatusRingHtml,'
+        + ' dashStatusRingHtml, dashWatchBarHtml, dashMaintHtml, dashOpenFiles, dashClock,'
+        + ' DASH_TIERS,'
         + ' wvState, wvCardHtml, wvRowHtml, wvListSig, WV_PAGE, wvAppendRows,'
         + ' cacheRowHtml, saveCacheCap, BATCH_TABS, BATCH_TAB_PANES, batchViewState,'
         + ' renderBatchViewTabs };';
@@ -707,6 +708,56 @@ const pn2 = T.dashViewHtml();
 chk('非 intro：指标直接写终值（不再从 0 滚）',
     (pn2.match(/class="dash-mv" data-v="\d+" data-fmt="num">0</g) || []).length === 0,
     (pn2.match(/class="dash-mv"[^>]*>([^<]*)</g) || []).join(' | '));
+
+console.log('\n[18] 仪表盘追更体检条 + 维护中心（2026-11-30）');
+// 体检条：运行状态 / 今日已查 / 七档胶囊（只画有人的档）/ 连空提示
+T.dashState.watch = {
+    ok: true, running: true, count: 1400, enabled: 1390,
+    tiers: { boil: 188, hot: 517, warm: 274, cool: 320, chill: 85, frozen: 25, fixed: 18 },
+    req_today: 4092, next_check: 0, cool_left: 0, no_api: 3,
+};
+let wb = T.dashWatchBarHtml();
+chk('体检条：运行中显示绿点', /dash-bar-dot on/.test(wb), '');
+chk('体检条：今日已查 + 在追人数', /4,092/.test(wb) && /1,390/.test(wb) && /1,400/.test(wb), wb.slice(0, 200));
+chk('体检条：七档胶囊全给（含定档）',
+    (wb.match(/class="wv-tag /g) || []).length === 7, (wb.match(/class="wv-tag /g) || []).length);
+chk('体检条：连空单独标出', /dash-bar-warn/.test(wb) && /连空 3 位/.test(wb), '');
+chk('体检条：没有排期写「暂无排期」', /暂无排期/.test(wb), '');
+// 已过点的 next_check 不能显示成一个过去的时间点（用户会以为排期坏了）
+T.dashState.watch.next_check = Math.floor(Date.now() / 1000) - 600;
+chk('体检条：时间已过 → 写「有到点的待查」', /有到点的待查/.test(T.dashWatchBarHtml()), '');
+T.dashState.watch.cool_left = 900;
+chk('体检条：冷却中优先显示冷却分钟', /冷却 15 分钟/.test(T.dashWatchBarHtml()), '');
+T.dashState.watch.cool_left = 0;
+T.dashState.watch.running = false;
+chk('体检条：停止时红点 + 文案',
+    /dash-bar-dot off/.test(T.dashWatchBarHtml()) && /追更已停止/.test(T.dashWatchBarHtml()), '');
+T.dashState.watch = null;
+chk('体检条：数据没到 → 读取中，不报错', /读取中/.test(T.dashWatchBarHtml()), '');
+
+// 维护中心：合计 = 重复副本 + 回收站 + 缓存；缺口三项来自 data_health
+T.dashState.overview = { ok: true, dup: { total_files: 12, total_bytes: 1073741824 } };
+T.dashState.recycle = { ok: true, total_size: 2147483648, batches: [{ files: 7 }, { files: 5 }] };
+T.dashState.cache = { ok: true, total_bytes: 3221225472, thumb: { max_mb: 3072 }, trans: { max_mb: 300 } };
+T.dashState.health = { accounts: 100, statuses: {}, no_sec: 6, no_cover: 61, no_status: 1678, total_authors: 2645 };
+const mh = T.dashMaintHtml();
+chk('维护中心：四格齐全', (mh.match(/class="dash-mb[ "]/g) || []).length === 4,
+    (mh.match(/class="dash-mb[ "]/g) || []).length);
+chk('维护中心：合计 1+2+3 = 6.0 GB', /合计可回收 ≈ <b>6\.0 GB<\/b>/.test(mh),
+    (mh.match(/合计可回收[\s\S]{0,40}/) || [''])[0]);
+chk('维护中心：回收站文件数是各批之和（12）', /12 个文件/.test(mh), '');
+chk('维护中心：缓存上限 3072+300MB', /上限 3\.3 GB/.test(mh), '');
+chk('维护中心：缺口三个数',
+    /缺 SEC_UID <b>6<\/b>/.test(mh) && /无封面 <b>61<\/b>/.test(mh) && /未标状态 <b>1,678<\/b>/.test(mh), '');
+chk('维护中心：三格带跳转、第四格是静态说明',
+    /dashOpenFiles\('dup'\)/.test(mh) && /dashOpenFiles\('recycle'\)/.test(mh)
+    && /openSettingsView\(\)/.test(mh) && /dash-mb-static/.test(mh), '');
+chk('维护中心：没有 undefined / NaN', !/undefined|NaN/.test(mh), '');
+// 接口全挂时不许崩，也不许把「读不到」说成 0
+T.dashState.overview = null; T.dashState.recycle = null; T.dashState.cache = null; T.dashState.health = null;
+chk('维护中心：接口全失败 → 三格显示「—」',
+    (T.dashMaintHtml().match(/dash-mb-v">—</g) || []).length === 3, '');
+chk('维护中心：失败时合计也是「—」不是 0 B', /合计可回收 ≈ <b>—<\/b>/.test(T.dashMaintHtml()), '');
 
 console.log('\n========================');
 if (FAIL.length) {

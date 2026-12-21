@@ -4206,6 +4206,75 @@ def _watch_status():
     }
 
 
+def _watch_summary():
+    """仪表盘「追更体检条」用的轻量汇总（2026-11-30）。
+
+    为什么不让仪表盘直接吃 /api/watch/status：那份带 1391 行作者明细（封面路径、标签、
+    每次检查时间…），实测约 947KB / 324ms。仪表盘只要十来个聚合数字，没必要为它拉一兆。
+    这里只读 watch.json + state.json；**档位判定仍然调 WC.tier_of()**，和追更页同一口径，
+    不许在这里另写一套规则（本项目「同一口径两处实现」踩过太多回）。
+    """
+    watch = WC.load_watch()
+    state = WC.load_state()
+    cfg = watch.get("settings") or {}
+    hb = float(state.get("heartbeat") or 0)
+    pid = _watch_pid()
+    running = bool(hb) and (time.time() - hb) < WATCH_HEARTBEAT_LIMIT and _watch_alive(pid)
+
+    authors = watch.get("authors") or []
+    st_authors = state.get("authors") or {}
+    tiers = {}
+    enabled = 0
+    next_check = 0.0
+    for a in authors:
+        uid = str(a.get("uid") or "")
+        s = st_authors.get(uid) or {}
+        t = "fixed" if a.get("interval") else WC.tier_of(s, cfg)[0]
+        tiers[t] = tiers.get(t, 0) + 1
+        if a.get("enabled", True):
+            enabled += 1
+            nc = float(s.get("next_check") or 0)
+            if nc and (not next_check or nc < next_check):
+                next_check = nc
+
+    # 今日额度 / 冷却：和 _watch_status 完全同一套算法（req_day 不是今天就当 0）
+    day = time.strftime("%Y-%m-%d")
+    req_today = int(state.get("req_today") or 0) if state.get("req_day") == day else 0
+    cool_left = max(0.0, float(state.get("cool_until") or 0) - time.time())
+    try:
+        acc_rows = WC.pool_summary()
+    except Exception:  # noqa: BLE001 —— 号池读不到就当 0 个号，别让仪表盘整块挂掉
+        acc_rows = []
+    n_acc = len([a for a in acc_rows if a.get("enabled")])
+    try:
+        est_daily = WC.estimate_daily(watch, state)
+    except Exception:  # noqa: BLE001
+        est_daily = 0
+    # 「连空」只数还没到停用阈值的那批 —— 到阈值的已经停用，归「已停用」里看（2026-11-13 口径）
+    limit_rounds = int(cfg.get("no_api_drop_rounds") or 3)
+    n_noapi = 0
+    for _uid, rec in (state.get("no_api") or {}).items():
+        if isinstance(rec, dict) and int(rec.get("rounds") or 0) < limit_rounds:
+            n_noapi += 1
+
+    return {
+        "ok": True,
+        "running": running,
+        "count": len(authors),
+        "enabled": enabled,
+        "tiers": tiers,
+        "req_today": req_today,
+        "req_budget": int(cfg.get("daily_budget") or 0) * max(1, n_acc),
+        "est_daily": est_daily,
+        "cool_left": int(cool_left),
+        "cool_level": int(state.get("cool_level") or 0),
+        "consec_fail": int(state.get("consec_fail") or 0),
+        "account_count": n_acc,
+        "no_api": n_noapi,
+        "next_check": next_check,
+    }
+
+
 def _app_version():
     """当前前端版本号 —— index.html 里 `app.js?v=xxx` 那串。
 
@@ -5645,6 +5714,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(_watch_status())
             return
 
+        # 追更：仪表盘「体检条」用的聚合摘要（轻量版，只给数字，不带 1391 行明细）
+        if path == "/api/watch/summary":
+            try:
+                self._send_json(_watch_summary())
+            except Exception as e:  # noqa: BLE001
+                self._send_json({"ok": False, "error": str(e)}, 500)
+            return
+
         # 追更：极简索引（uid / sec_uid → 是否在追更、档位）
         # 给「待下载区」标「追更中」用：那边一次要标几十行，拉整份 status 太浪费
         # （status 带封面、作品数、下次检查时间…几千个作者就是几十万字节）。
@@ -5679,6 +5756,24 @@ class Handler(BaseHTTPRequestHandler):
                 saved_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime))
             except OSError:
                 saved_at = ""
+            # 2026-11-30 仪表盘「维护中心」要的三个缺口数。口径按 **data.json 的账号** 算，
+            # 不是上面那份标注表：缺 SEC_UID 影响能不能追更、没封面影响列表观感，
+            # 都是「库本身」的缺口，和用户有没有标过状态无关。
+            try:
+                load_data()
+            except Exception:  # noqa: BLE001 —— 索引没建好也不能让体检整个 500
+                pass
+            _accs = CACHE.get("accounts") or {}
+            no_sec = no_cover = no_status = 0
+            for _a in _accs.values():
+                if not isinstance(_a, dict):
+                    continue
+                if not str(_a.get("sec_uid") or "").strip():
+                    no_sec += 1
+                if not _a.get("cover"):
+                    no_cover += 1
+                if not str(_a.get("status") or "").strip():
+                    no_status += 1
             self._send_json({
                 "ok": True,
                 "accounts": len(acc),
@@ -5690,6 +5785,11 @@ class Handler(BaseHTTPRequestHandler):
                 "backups": len(autos),
                 "last_backup": (time.strftime("%m-%d %H:%M", time.localtime(os.path.getmtime(autos[-1])))
                                 if autos else ""),
+                # ↓ 2026-11-30 新增：库本身的三个缺口（total_authors 是分母）
+                "total_authors": len(_accs),
+                "no_sec": no_sec,
+                "no_cover": no_cover,
+                "no_status": no_status,
             })
             return
 

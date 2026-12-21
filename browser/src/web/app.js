@@ -10699,7 +10699,14 @@ const DASH_RANGES = [
 ];
 
 // 仪表盘自己的状态：和 filesState 独立（文件管理页不再管图表）
-let dashState = { data: null, err: '', range: 30, rows: [], health: null };
+// played：入场动效只播一次的记号。每次 openDashboardView 重置，切换区间（setDashRange）
+// 重绘时不重播 —— 否则点「近90天」数字又要从 0 滚一遍，看着像加载失败。
+let dashState = { data: null, err: '', range: 30, rows: [], health: null, played: false };
+
+// 卡片上浮用的临时 class 的清除定时器。存成模块级是为了「页面默认打开仪表盘」
+// 和「用户马上又点了一次仪表盘」两次调用叠在一起时，旧 timer 不会把新一轮的
+// dash-in 提前摘掉（摘掉 = 动画被腰斩，卡片直接闪到终态）。
+let dashInTimer = 0;
 
 function dashPad2(n) { return (n < 10 ? '0' : '') + n; }
 
@@ -10764,12 +10771,72 @@ async function refreshDashboard() {
 function renderDashboard() {
     const body = document.getElementById('dashBody');
     if (!body) return;
-    body.innerHTML = dashViewHtml();
+    // 2026-11-30 入场动效：只有「本次打开仪表盘后的第一次渲染」播，
+    // 之后切区间重绘不播（见 dashPlayIntro 注释）。
+    const intro = !dashState.played && !!dashState.data;
+    dashState.played = true;
+    body.innerHTML = dashViewHtml(intro);
     const sub = document.getElementById('dashSub');
     if (sub) {
         const p = dashState.data;
         sub.textContent = (p && p.total) ? (dashFmt(p.total.works) + ' 个作品 · ' + fmtBytes(p.total.bytes)) : '';
     }
+    if (intro) dashPlayIntro();
+}
+
+// ===== 仪表盘入场动效（2026-11-30 用户要求「仪表盘界面加个动效」）=====
+// 三件事，都用原生 CSS transition / animation，不引第三方库：
+// ① 柱子从底边升起：每根 rect 的 transform: scaleY(0→1)，delay 按序号均摊（总时长 ≤ 300ms）；
+// ② 环形图顺时针展开：每段按「已累计的角度占比」给 transition-delay，前面的先长出来；
+// ③ 四格指标的数字从 0 滚到目标值，体积用 MB/GB 跟着换算。
+// 全部只在进入视图时播一次；respects prefers-reduced-motion（CSS 里关掉）。
+function dashPlayIntro() {
+    const body = document.getElementById('dashBody');
+    if (!body) return;
+    // 卡片轻微上浮：加一个临时 class，动画跑完就摘掉。
+    // 不能常驻 —— innerHTML 重建后新节点带 animation 会再次播放。
+    body.classList.add('dash-in');
+    clearTimeout(dashInTimer);
+    dashInTimer = setTimeout(() => body.classList.remove('dash-in'), 900);
+
+    const svg = document.getElementById('dashSvg');
+    if (svg) svg.classList.add('dash-anim');
+
+    // 环形：渲染时写成 0 长度，这里双 rAF 再改回最终长度，
+    // 让浏览器先按「0 长度」完成一次布局，transition 才有起点（单帧内改会直接跳变）。
+    const ring = body.querySelector('.dash-ring');
+    if (ring) {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            ring.querySelectorAll('.dash-ring-seg').forEach((c) => {
+                if (c.dataset.dd) c.setAttribute('stroke-dasharray', c.dataset.dd);
+            });
+        }));
+    }
+
+    // 数字滚动：600ms easeOut，末帧直接写终值，避免浮点尾数（如 36121.999）。
+    // 开了「减少动态效果」就跳过滚动，但必须先 paint(1)：intro 渲染的初值是 0，
+    // 直接 return 会让四格数字永远停在 0。
+    const els = Array.from(body.querySelectorAll('.dash-mv[data-v]'));
+    if (!els.length) return;
+    const paint = (k) => els.forEach((el) => {
+        const target = Number(el.dataset.v) || 0;
+        const v = target * k;
+        el.textContent = el.dataset.fmt === 'bytes' ? fmtBytes(v) : dashFmt(v);
+    });
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        paint(1);
+        return;
+    }
+    const DUR = 600;
+    const t0 = performance.now();
+    const tick = (now) => {
+        const p = Math.min(1, (now - t0) / DUR);
+        const k = 1 - Math.pow(1 - p, 3);
+        if (p >= 1) { paint(1); return; }
+        paint(k);
+        requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
 }
 
 async function openDashboardView() {
@@ -10777,6 +10844,8 @@ async function openDashboardView() {
     rememberViewScroll();
     state.view = 'dashboard';
     state.returnView = 'dashboard';
+    // 每次进仪表盘重播入场动效（切区间不重播，见 dashState.played 注释）
+    dashState.played = false;
     hideAllViews();
     const view = document.getElementById('dashView');
     if (view) view.classList.remove('hidden');
@@ -10795,7 +10864,8 @@ function setDashRange(k) {
 }
 
 // 参考图里只有三个日期（起点 / 中点 / 终点），居中铺在底部
-function dashViewHtml() {
+// intro=true 时给柱子 / 数字写「动画起点」形态，由 dashPlayIntro() 驱动升起与滚动。
+function dashViewHtml(intro) {
     const st = dashState;
     if (!st.data) {
         return `<div class="dash-layout"><div class="dash-main"><div class="dash-card">
@@ -10826,11 +10896,15 @@ function dashViewHtml() {
     const VH = 240;
     const slot = n ? VW / n : VW;
     const bw = slot * 0.62;             // 柱宽占槽 62%，剩下 38% 就是等距的空隙
+    // 2026-11-30 入场动效：柱子依次升起，序号越大 delay 越大，总时长控制在 300ms 内
+    // （365 根「全部」时每根只差 0.8ms，肉眼看是整片扫过去，不会拖成两秒）。
+    const stepMs = n > 1 ? 300 / (n - 1) : 0;
     const bars = rows.map((x, i) => {
         const h = max ? (x.w / max) * VH : 0;
         const x0 = i * slot + (slot - bw) / 2;
         return `<rect data-i="${i}" x="${x0.toFixed(3)}" y="${(VH - h).toFixed(3)}"`
-            + ` width="${bw.toFixed(3)}" height="${h.toFixed(3)}"></rect>`;
+            + ` width="${bw.toFixed(3)}" height="${h.toFixed(3)}"`
+            + ` style="--bd:${(i * stepMs).toFixed(1)}ms"></rect>`;
     }).join('');
 
     const labIdx = n >= 3 ? [0, Math.floor((n - 1) / 2), n - 1] : rows.map((_, i) => i);
@@ -10858,15 +10932,15 @@ function dashViewHtml() {
         <div class="dash-x">${labs}</div>
     </div>
     <div class="dash-metrics">
-        <div class="dash-metric"><div class="dash-mv">${dashFmt(totalW)}</div><div class="dash-mk">全库作品</div></div>
-        <div class="dash-metric"><div class="dash-mv">${fmtBytes(totalB)}</div><div class="dash-mk">全库体积</div></div>
-        <div class="dash-metric"><div class="dash-mv">${dashFmt(spanW)}</div><div class="dash-mk">这段区间 · 日均 ${dashFmt(perDay)} 个</div></div>
-        <div class="dash-metric"><div class="dash-mv">${fmtBytes(spanB)}</div><div class="dash-mk">这段体积 · 占全库 ${share.toFixed(1)}%</div></div>
+        <div class="dash-metric"><div class="dash-mv" data-v="${totalW}" data-fmt="num">${intro ? '0' : dashFmt(totalW)}</div><div class="dash-mk">全库作品</div></div>
+        <div class="dash-metric"><div class="dash-mv" data-v="${totalB}" data-fmt="bytes">${intro ? '0 B' : fmtBytes(totalB)}</div><div class="dash-mk">全库体积</div></div>
+        <div class="dash-metric"><div class="dash-mv" data-v="${spanW}" data-fmt="num">${intro ? '0' : dashFmt(spanW)}</div><div class="dash-mk">这段区间 · 日均 ${dashFmt(perDay)} 个</div></div>
+        <div class="dash-metric"><div class="dash-mv" data-v="${spanB}" data-fmt="bytes">${intro ? '0 B' : fmtBytes(spanB)}</div><div class="dash-mk">这段体积 · 占全库 ${share.toFixed(1)}%</div></div>
     </div>
     <p class="dash-foot">横轴是<b>作品发布的日子</b>，不是我们下载的日子 —— 每根柱子 = 那天发布、并且已经存进库的作品，
         最近几根的高度就是追更当天的收获。鼠标放到柱子上看体积。</p>
     </div>
-    <aside class="dash-side">${dashStatusRingHtml()}</aside>
+    <aside class="dash-side">${dashStatusRingHtml(intro)}</aside>
     </div>`;
 }
 
@@ -10885,7 +10959,7 @@ const STATUS_RING = [
     ['other', '其他', '#94a3b8'],
 ];
 
-function dashStatusRingHtml() {
+function dashStatusRingHtml(intro) {
     const h = dashState.health;
     const head = (sub) => `<div class="dash-head"><div class="dash-head-text">
             <h3 class="dash-title">账号状态占比</h3>
@@ -10913,12 +10987,19 @@ function dashStatusRingHtml() {
     const C = 2 * Math.PI * R;
     const gap = total > 1 ? 2 : 0;          // 段与段之间留 2px 缝，像扇形分块
     let off = 0;
+    // 2026-11-30 入场动效：intro 时先按「0 长度」画出来，dashPlayIntro() 双 rAF 后
+    // 改回 data-dd 的最终长度；transition-delay 按起点累计角度的占比摊到 620ms 上，
+    // 于是前面的段先长、后面的段后长，视觉上就是顺时针画一圈。
+    const ARC_DUR = 620;
     const arcs = STATUS_RING.filter(([k]) => acc[k]).map(([k, label, color]) => {
         const n = acc[k];
         const len = n / total * C;
         const draw = Math.max(1.4, len - gap);
+        const dd = `${draw.toFixed(2)} ${(C - draw).toFixed(2)}`;
+        const delay = Math.round(off / C * ARC_DUR);
         const seg = `<circle class="dash-ring-seg" r="${R}" cx="80" cy="80" fill="none" stroke="${color}"
-            stroke-width="${SW}" stroke-dasharray="${draw.toFixed(2)} ${(C - draw).toFixed(2)}"
+            stroke-width="${SW}" stroke-dasharray="${intro ? '0 ' + C.toFixed(2) : dd}"
+            data-dd="${dd}" style="transition-delay:${delay}ms"
             stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 80 80)">
             <title>${escapeHtml(label)} ${dashFmt(n)} 位 · ${(n / total * 100).toFixed(1)}%</title>
         </circle>`;

@@ -4308,7 +4308,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c215';
+    content: 'v20261115c216';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -8129,4 +8129,36 @@ details > summary:focus-visible {
 @media (max-width: 980px) {
     .dash-layout { grid-template-columns: minmax(0, 1fr); }
     .dash-ring-card { height: auto; }
+}
+
+/* ===== 2026-11-30 仪表盘入场动效 =====
+   用户要求「仪表盘界面加个动效」。只在进入仪表盘后的第一次渲染播一次（dashPlayIntro），
+   切区间重绘不重播。全部用原生 CSS animation / transition，不引库。
+   写在文件末尾：前面若干段有 !important 覆盖层，写早了会被盖掉。
+   ⚠ 环形那段必须同时列出 opacity 和 stroke-dasharray —— 前面同选择器只写了
+   transition: opacity .12s，这里若只写 stroke-dasharray，会把「悬停其它段变淡」一起冲掉。 */
+.dash-svg.dash-anim rect {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation: dashBarRise .52s cubic-bezier(.2, .85, .28, 1) both;
+    animation-delay: var(--bd, 0ms);
+}
+@keyframes dashBarRise {
+    from { transform: scaleY(0); }
+    to { transform: scaleY(1); }
+}
+.dash-ring .dash-ring-seg {
+    transition: opacity .12s, stroke-dasharray .5s cubic-bezier(.4, 0, .2, 1);
+}
+#dashBody.dash-in .dash-card {
+    animation: dashCardLift .5s cubic-bezier(.22, .85, .28, 1) both;
+}
+@keyframes dashCardLift {
+    from { transform: translateY(10px); }
+    to { transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .dash-svg.dash-anim rect { animation: none; }
+    #dashBody.dash-in .dash-card { animation: none; }
+    .dash-ring .dash-ring-seg { transition: opacity .12s; }
 }

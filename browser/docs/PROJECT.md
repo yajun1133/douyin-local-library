@@ -761,6 +761,7 @@ DouK 的 `IMAGE_INDEX = -1` / `VIDEO_INDEX = -1` 就是取最后一份。之前�
 - 悬停：`dashHover()` 取 `rect[data-i]`，气泡 `.dash-tip` 绝对定位贴柱顶；高亮交给 CSS `rect:hover`，不来回加 class。
 - 日期倒推用 `dashShiftDay()`（UTC），**不能用本地时间**：夏令时那天会差 1 小时、柱子错位一天。
 - `backToList()` 里有 `returnView === 'dashboard'` 分支 —— 目前仪表盘不打开详情，但分支要齐，否则以后加「点柱子看作品」会一律退回作者列表。
+- **入场动效（2026-11-30）**：柱子 `scaleY` 依次升起 / 环形顺时针展开 / 四格数字 0→终值滚动 / 卡片上浮 10px，只在 `openDashboardView()` 后的首次渲染播一次（`dashState.played`），切区间不重播。细节见附录 A 2026-11-30 条。
 
 **文件管理**顶部一排横向 chip（原来是三段 section 纵向堆着，回收站要滚到底才看得见）：
 
@@ -927,6 +928,17 @@ PY="C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.ex
 ## 附录 A：最近改动（倒序，最近的在前）
 
 > 2026-11-19 整理：本节**只留 2026-11-06 之后**的改动（按时间倒序）。更早的条目原样搬到 [`archive/CHANGELOG-2026-11-05之前.md`](archive/CHANGELOG-2026-11-05之前.md)；更早的逐版本明细还在 `本地 _archive/ 下的历史详述（含真实账号信息，未随仓库发布）`。
+
+- **2026-11-30 仪表盘入场动效（柱子升起 / 环形展开 / 数字滚动 / 卡片上浮）**
+  ① **需求**（用户原话）：「仪表盘界面加个动效」。给出的四个方向里选了「打开时入场动效」。
+  ② **改法**：`renderDashboard()` 用 `dashState.played` 判断「本次打开后的第一次渲染」，首次给 `dashViewHtml(intro=true)`，再由 `dashPlayIntro()` 驱动四件事（全部原生 CSS/transition，不引库）：
+  - **柱子**：每根 `<rect>` 带 `style="--bd:{i*step}ms"`（`step = 300/(n-1)`，总延迟封顶 300ms，365 根时每根只差 0.8ms），CSS `.dash-svg.dash-anim rect` 做 `scaleY(0→1)` + `transform-origin: 50% 100%` + 0.52s；
+  - **环形**：`dashStatusRingHtml(intro)` 先把每段 `stroke-dasharray` 写成 `0 C`、把最终值存进 `data-dd`，`transition-delay` 按「起点累计角度」摊到 620ms，`dashPlayIntro()` 双 rAF 后写回终值 → 顺时针依次长出来；
+  - **数字**：四格 `.dash-mv` 加 `data-v` / `data-fmt`，600ms easeOut 从 0 滚到终值，体积用 `fmtBytes` 同步换算；
+  - **卡片**：`#dashBody.dash-in .dash-card` 上浮 10px。
+  ③ **不重播**：`openDashboardView()` 每次把 `played` 重置为 false；`setDashRange()` 触发的重绘 intro=false，柱子/数字不回到初值 —— 否则点「近90天」数字又要从 0 滚一遍，看着像加载失败。
+  ④ **踩到的两个坑**：**(a)** `dash-in` 的清除 timer 必须存模块级 `dashInTimer` 并 `clearTimeout`：打开端口默认就是仪表盘，用户若马上再点一次侧边栏，两次 `dashPlayIntro` 叠在一起，旧 timer 会把新一轮的 class 提前摘掉、卡片动画腰斩；**(b)** `prefers-reduced-motion` 下 CSS 已关掉动画，但**数字必须手动 `paint(1)`**——intro 渲染的初值是 0，直接 return 会让四格永远停在 0。
+  ⑤ **验证**：CDP 真页面（1600×1000）→ 起始帧三根 rect 均 `matrix(1,0,0,0,0,0)`、`animationDelay` 首根 0s / 末根 0.3s、300ms 时首根 `scaleY=0.957`、1400ms 后 `matrix(1,0,0,1,0,0)` 且 `dash-in` 已摘除；切「近 90 天」→ 90 根、`class="dash-svg"`（无 `dash-anim`）、数字保持终值。`selftest_ui [17]` 新增 7 项，全套通过。
 
 - **2026-11-29 仪表盘右侧新增「账号状态占比」环形图**
   ① **需求**（用户原话）：「仪表盘右边加一个圆圈样式的扇形图，里面是各种账号状态作者的占比」。

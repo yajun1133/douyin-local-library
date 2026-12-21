@@ -683,6 +683,31 @@ chk('没有 undefined / NaN', !/undefined|NaN/.test(ring), '');
 T.dashState.health = { accounts: 100, statuses: {} };
 chk('全都没标状态 → 空态文案', /还没有标过状态/.test(T.dashStatusRingHtml()), '');
 
+console.log('\n[17] 仪表盘入场动效（2026-11-30）');
+// 口径：intro=true 时柱子带 --bd 延迟（总时长封顶 300ms）、指标从 0 起、环形从 0 长度起；
+// intro=false（切换区间重绘）不许带这些初值，否则每次点「近90天」都要重播一遍。
+T.dashState.health = { accounts: 100, statuses: { '正常': 30, '禁言/封号': 20 } };
+T.dashState.range = 30;
+const pi = T.dashViewHtml(true);
+const ris2 = rectsOf(pi);
+chk('intro：每根柱子都带升起延迟 --bd', ris2.length === 30 && ris2.every((r) => /--bd:/.test(r)), ris2[0]);
+const lastBd = Number((ris2[29].match(/--bd:([\d.]+)ms/) || [])[1]);
+chk('intro：最后一根延迟 300ms（总时长封顶）', Math.abs(lastBd - 300) < 1, lastBd);
+chk('intro：指标初值从 0 起，并带 data-v / data-fmt',
+    (pi.match(/class="dash-mv" data-v="\d+" data-fmt="num">0</g) || []).length === 2
+    && /data-fmt="bytes">0 B</.test(pi), '');
+const ri = T.dashStatusRingHtml(true);
+chk('intro：环形段从 0 长度起', /stroke-dasharray="0 [\d.]+"/.test(ri), ri.slice(0, 220));
+chk('intro：环形段带最终长度 data-dd 与 transition-delay',
+    (ri.match(/data-dd="[\d.]+ [\d.]+"/g) || []).length === 2 && /transition-delay:\d+ms/.test(ri), '');
+const rn2 = T.dashStatusRingHtml();
+chk('非 intro：环形直接给最终长度（不重播）',
+    !/stroke-dasharray="0 /.test(rn2) && /data-dd=/.test(rn2), '');
+const pn2 = T.dashViewHtml();
+chk('非 intro：指标直接写终值（不再从 0 滚）',
+    (pn2.match(/class="dash-mv" data-v="\d+" data-fmt="num">0</g) || []).length === 0,
+    (pn2.match(/class="dash-mv"[^>]*>([^<]*)</g) || []).join(' | '));
+
 console.log('\n========================');
 if (FAIL.length) {
     console.log('失败 %d 项：', FAIL.length);

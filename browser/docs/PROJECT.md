@@ -928,6 +928,13 @@ PY="C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.ex
 
 > 2026-11-19 整理：本节**只留 2026-11-06 之后**的改动（按时间倒序）。更早的条目原样搬到 [`archive/CHANGELOG-2026-11-05之前.md`](archive/CHANGELOG-2026-11-05之前.md)；更早的逐版本明细还在 `本地 _archive/ 下的历史详述（含真实账号信息，未随仓库发布）`。
 
+- **2026-11-29 「获取最近收藏」并入「批量获取资料」，页面改成顶部三个页签**
+  ① **需求**（用户原话）：「把『获取最近收藏』整合到『批量获取资料』那里，然后将『批量获取资料』像文件管理界面那样，整合成最上面一排按钮」。
+  ② **改法**：删掉侧边栏「获取最近收藏」入口和独立的 `#favoritesView` section；`#batchView` 里加 `#batchTabs`（复用「文件管理」那套 chip：`.files-tab` 加 `.batch-tab` 别名），下面三个 `.batch-tabpane`：`paneProfile`（资料获取：设置 + 待确认/补全/失败/已处理）、`paneNc`（新作品检测，从原来第三块搬过来）、`paneFav`（最近收藏，原来的来源/条数 + 结果区）。头部那排「开始获取 / 数作品 / 查发布时间」加了 `id=batchHeadOps`，**只在资料获取页签显示**（另两块自带「开始」按钮）。`openBatchView(tab)` 支持指定页签；`openFavoritesView()` 保留函数名、内部转发 `openBatchView('fav')`；从收藏结果点作者进详情，返回走 `returnView='batch'` + `batchViewState.tab='fav'`，`backToList` 的 batch 分支只切显隐不重置内容。
+  ③ **踩到的坑（重要）**：`renderBatchTabs` 和 `BATCH_PANES` **都已被既有代码占用** —— 那个 `renderBatchTabs()` 渲染的是 `#batchSummary` 里的「上批 N 个 / 待确认 / 补全 / 失败 / 已处理」结果条。函数声明后定义覆盖前者，于是页签条永远空白、又没有任何 JS 报错（pane 切换还正常，因为那是另一个函数）。改名 `renderBatchViewTabs()` / `BATCH_TAB_PANES` 才对。新增函数前先 `grep -n "function 名字"`，这个项目同名函数不止一次坑人。
+  ④ **页签视觉**：纯文字 + 数字角标（资料获取页签带待确认数），不加 emoji —— 和无头截图对比过，emoji 在部分字体下渲染成方块，且「文件管理」那排本来就没有。
+  ⑤ **验证**：CDP 真页面 → 三个页签文案/选中态正确，切「新作品检测」→ `paneNc` 显示、头部按钮收起、筛选 7 行；切「最近收藏」→ `paneFav` 显示、来源 2 项、条数 5 项；真 uid 进详情再返回 → 落回 `paneFav`、`returnView=batch`；侧边栏已无 `fetchFavorites` 项。`selftest_ui [15]` 新增 6 项，全套通过。
+
 - **2026-11-29 缓存上限可改：3072 / 300 MB 从常量变成设置项**
   ① **需求**（用户截图 + 一句「缓存大小变成可更改的」）：缓存管理里「上限 3072 MB」「上限 300 MB」是死数字，要能改。
   ② **改法**：`DEFAULT_SETTINGS` 加 `thumb_cache_max_mb` / `trans_cache_max_mb`；新增 `_cache_cap_mb(kind)`（读设置、读不到或 ≤0 兜回常量）替换 5 处 `THUMB_CACHE_MAX_MB` / `TRANS_CACHE_MAX_MB`（缩略图后台淘汰、转码后淘汰、`/api/cache_info`、`/api/cache_clean`）；`save_settings` 加白名单，夹取 **50 ~ 102400 MB**；前端 `cacheRowHtml` 把「上限 N MB」改成 `<input class="cache-cap" type="number" min=50 max=102400 onchange="saveCacheCap(...)">`，`saveCacheCap` 存设置后若当前占用已超新上限，立刻调一次 `cache_clean`（用户调小的意思就是嫌占地方）。

@@ -4308,7 +4308,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c211';
+    content: 'v20261115c214';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -7864,18 +7864,18 @@ details > summary:focus-visible {
    .hidden 定义在 686 行，早于 .filter-group 的 display:flex，同特异度会被盖掉） */
 .filter-group.hidden { display: none !important; }
 
-/* ===== 文件管理：顶部横向功能条（2026-11-28）=====
+/* ===== 文件管理 / 批量页：顶部横向功能条（2026-11-28，批量页复用 2026-11-29）=====
    原来是三段 section 纵向堆在 body 里，回收站要滚到底才看得见；
    用户要求「每种功能都整合到最上方横向排列」，所以做成一排 chip。
-   注意：本文件尾部有 !important 覆盖层，新样式必须追加在最后。 */
-.files-tabs {
+   批量获取资料页也用同一套（2026-11-29：用户要求「像文件管理那样」）。 */
+.files-tabs, .batch-tabs {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
     margin: 0 0 14px;
 }
-.files-tab {
+.files-tab, .batch-tab {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -7890,13 +7890,13 @@ details > summary:focus-visible {
     cursor: pointer;
     transition: border-color .12s, color .12s, background .12s;
 }
-.files-tab:hover { border-color: var(--primary); color: var(--primary); }
-.files-tab.active {
+.files-tab:hover, .batch-tab:hover { border-color: var(--primary); color: var(--primary); }
+.files-tab.active, .batch-tab.active {
     color: #fff;
     background: var(--primary);
     border-color: var(--primary);
 }
-.files-tab-n {
+.files-tab-n, .batch-tab-n {
     font-size: 11px;
     line-height: 1.6;
     padding: 0 6px;
@@ -7905,7 +7905,9 @@ details > summary:focus-visible {
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
 }
-.files-tab.active .files-tab-n { background: rgba(255, 255, 255, .24); color: #fff; }
+.files-tab.active .files-tab-n, .batch-tab.active .batch-tab-n {
+    background: rgba(255, 255, 255, .24); color: #fff;
+}
 
 /* ===== 侧边栏「仪表盘」图标（mask 同族线条：三根高矮不同的柱子 + 底轴）===== */
 .si[data-ico="chart"] {
@@ -8059,3 +8061,9 @@ details > summary:focus-visible {
 /* 22px 高里塞不下上下箭头，隐藏；键盘上下键仍然能调 */
 .cache-row-meta .cache-cap::-webkit-outer-spin-button,
 .cache-row-meta .cache-cap::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* ===== 2026-11-29 批量页三个页签 =====
+   「最近收藏」并入后，来源/条数那一行右边要放「清空 / 开始获取」，
+   用 margin-left:auto 推到最右（原来是放在 view-header 里的，现在 header 那排按钮
+   只对「资料获取」页签有意义，切走会收起）。 */
+.fav-spacer { margin-left: auto; }

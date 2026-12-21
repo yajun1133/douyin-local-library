@@ -1142,16 +1142,16 @@ async function openAuthor(uid, workIndex, transition = 'forward') {
         state.listScrollTop = listScroller ? listScroller.scrollTop : 0;
         // 从「大小号」文件夹点进来，返回时回大小号，而不是全部作者
         const inAlts = document.getElementById('altView') && !document.getElementById('altView').classList.contains('hidden');
-        const inBatch = document.getElementById('batchView') && !document.getElementById('batchView').classList.contains('hidden');
-        // 从收藏结果点进来时 returnView 已被 openFavAuthor 预设为 favorites（收藏视图此时已隐藏，用 state.view 兜底）
-        const inFav = state.view === 'favorites' || (document.getElementById('favoritesView') && !document.getElementById('favoritesView').classList.contains('hidden'));
+        // 批量页（含它里面的「最近收藏」页签）：2026-11-29 收藏并入批量后，两者都回 batchView，
+        // 页签由 batchViewState.tab 记着。state.view 也要认 —— openFavAuthor 会先把批量页隐藏再进来。
+        const inBatch = state.view === 'batch' || (document.getElementById('batchView') && !document.getElementById('batchView').classList.contains('hidden'));
         // 从「导出作者信息」的预览列表点进来 → 返回时回到导出页（筛选和预览结果都保留）
         const inExport = state.view === 'export' || (document.getElementById('exportView') && !document.getElementById('exportView').classList.contains('hidden'));
         // 从「新下载」点作者名进来 → 返回时回新下载页（不重新请求，保留那批结果和滚动位置）
         const inNew = state.view === 'new' || (document.getElementById('newView') && !document.getElementById('newView').classList.contains('hidden'));
         // 从「追更」名单点进来 → 返回时回追更页（筛选档位和滚动位置都还在）
         const inWatch = state.view === 'watch' || (document.getElementById('watchView') && !document.getElementById('watchView').classList.contains('hidden'));
-        state.returnView = inExport ? 'export' : (inWatch ? 'watch' : (inNew ? 'new' : (inBatch ? 'batch' : (inAlts ? 'alts' : (inFav ? 'favorites' : 'authors')))));
+        state.returnView = inExport ? 'export' : (inWatch ? 'watch' : (inNew ? 'new' : (inBatch ? 'batch' : (inAlts ? 'alts' : 'authors'))));
     }
     document.getElementById('authorView').classList.add('hidden');
     document.getElementById('altView').classList.add('hidden');
@@ -1592,6 +1592,9 @@ function backToList() {
         document.getElementById('authorView').classList.add('hidden');
         document.getElementById('altView').classList.add('hidden');
         document.getElementById('batchView').classList.remove('hidden');
+        // 回到进来时那个页签（可能是「最近收藏」）：只切显隐，别把已经抓到的结果重置掉
+        renderBatchViewTabs();
+        paintBatchTab();
         renderBatchPanel();
         refreshBatchView();
     } else if (state.returnView === 'alts') {
@@ -1599,17 +1602,6 @@ function backToList() {
         document.getElementById('authorView').classList.add('hidden');
         document.getElementById('altView').classList.remove('hidden');
         loadAltGroups();
-    } else if (state.returnView === 'favorites') {
-        // 从「获取最近收藏」结果点进作者详情，返回时回到收藏结果页（保留已抓取结果和滚动进度）
-        targetViewId = 'favoritesView';
-        document.getElementById('authorView').classList.add('hidden');
-        document.getElementById('favoritesView').classList.remove('hidden');
-        clearSideActive();
-        document.querySelectorAll('#featureList .side-item').forEach(i => i.classList.toggle('active', i.dataset.action === 'fetchFavorites'));
-        renderFavOpts();
-        renderFavoritesState();
-        // 收藏视图的滚动位置在 openFavAuthor 里单独记了（openAuthor 读 .content 时收藏视图已隐藏）
-        state.listScrollTop = state.viewScroll['favorites'] || 0;
     } else if (state.returnView === 'export') {
         // 从导出页预览列表点进详情：返回时原样回导出页。
         // 注意不能走 openExportView()——那会重置筛选、清空预览列表和已选 uid
@@ -5738,9 +5730,66 @@ function refreshBatchBadge() {
     el.classList.toggle('zero', !n);
 }
 
+// ===== 批量页顶部的三个页签（2026-11-29）=====
+// 用户原话：「把『获取最近收藏』整合到『批量获取资料』那里，然后将『批量获取资料』
+// 像文件管理界面那样，整合成最上面一排按钮」。于是三块从「纵向堆叠 + 一个独立页面」
+// 变成一排 chip：
+//   profile = 资料获取（补昵称/抖音号/简介 + 待确认清单）
+//   nc      = 新作品检测
+//   fav     = 最近收藏（原「获取最近收藏」独立页）
+const BATCH_TABS = [
+    // 不带 emoji：和「文件管理」那排 tab 保持一致（三块平铺、纯文字 + 数字角标）
+    ['profile', '资料获取'],
+    ['nc', '新作品检测'],
+    ['fav', '最近收藏'],
+];
+// 注意：名字别叫 BATCH_PANES —— 那个已经被「待确认/已补全/失败/已处理」四个结果面板占用了
+const BATCH_TAB_PANES = { profile: 'paneProfile', nc: 'paneNc', fav: 'paneFav' };
+const batchViewState = { tab: 'profile' };
+
+// 名字必须和既有的 renderBatchTabs() 区分开 —— 那个渲染的是「上批结果」那一排
+// （#batchSummary 里的 待确认/补全/失败/已处理），同名会把这里整个盖掉（踩过一次）
+function renderBatchViewTabs() {
+    const box = document.getElementById('batchTabs');
+    if (!box) return;
+    // 角标：待确认清单几个人（和侧边栏那颗数字同源）；其余页签不带数字
+    const conflict = (state.batchConflicts || []).length;
+    box.innerHTML = BATCH_TABS.map(([k, t]) => {
+        const n = k === 'profile' && conflict ? String(conflict) : '';
+        return '<button class="batch-tab' + (batchViewState.tab === k ? ' active' : '') +
+            '" data-tab="' + k + '" onclick="setBatchTab(\'' + k + '\')">' + t +
+            (n ? '<span class="batch-tab-n">' + escapeHtml(n) + '</span>' : '') + '</button>';
+    }).join('');
+}
+
+// 只切显隐，不动内容 —— 从详情页返回时用这个，别把正在跑的面板重置了
+function paintBatchTab() {
+    Object.keys(BATCH_TAB_PANES).forEach((k) => {
+        const el = document.getElementById(BATCH_TAB_PANES[k]);
+        if (el) el.classList.toggle('hidden', batchViewState.tab !== k);
+    });
+    // 头部那排「开始获取 / 数作品 / 查发布时间」只服务资料获取页签：
+    // 另外两个页签各自带自己的「开始」按钮，留着这排会让人点错
+    const headOps = document.getElementById('batchHeadOps');
+    if (headOps) headOps.classList.toggle('hidden', batchViewState.tab !== 'profile');
+    document.querySelectorAll('#batchTabs .batch-tab').forEach((b) => {
+        b.classList.toggle('active', b.dataset.tab === batchViewState.tab);
+    });
+}
+
+function setBatchTab(k) {
+    if (!BATCH_TAB_PANES[k] || k === batchViewState.tab) return;
+    batchViewState.tab = k;
+    renderBatchViewTabs();
+    paintBatchTab();
+    // 切过去才初始化那一块（原来打开批量页会把三块的数据都拉一遍）
+    if (k === 'nc') ncInit();
+    if (k === 'fav') { renderFavOpts(); renderFavoritesState(); }
+}
+
 // 批量获取资料 = 独立页面（和「大小号」同级），不再是浮层。
 // 侧边栏点进来 → 内容区整页切换，布局/滚动/页头都跟作者列表一致。
-async function openBatchView() {
+async function openBatchView(tab) {
     forceCloseDetail();
     rememberViewScroll();
     state.view = 'batch';
@@ -5754,11 +5803,17 @@ async function openBatchView() {
     });
     const eb = document.getElementById('exportBtn');
     if (eb) eb.classList.add('hidden');
+    // 指定页签（openFavoritesView 转发过来会传 'fav'），没指定就留在上次看的那个
+    if (BATCH_TAB_PANES[tab]) batchViewState.tab = tab;
+    renderBatchViewTabs();
+    paintBatchTab();
     restoreViewScroll('batch');
     restoreBatchOptions();       // 恢复上次的勾选/顺序
     refreshBatchPreview();       // 算「本次将获取 N 个」
     renderBatchPanel();
-    ncInit();                    // 新作品检测：画范围 chip + 拉上次结果（在跑就接着轮询）
+    // 页签按需初始化：只有当前这块要数据，别一进来就三块一起拉
+    if (batchViewState.tab === 'nc') ncInit();
+    if (batchViewState.tab === 'fav') { renderFavOpts(); renderFavoritesState(); }
     await refreshBatchView();
 }
 
@@ -7549,7 +7604,7 @@ function blReasonsHtml(r) {
 // 隐藏所有「整页视图」（作者列表 / 大小号 / 黑名单 / 缓存 / 收藏 / 导出 / 设置 / 批量）。
 // 详情页 detailView 是另一套，不在这里管（由 openAuthor/closeDetail 单独控制）。
 function hideAllViews() {
-    ['authorView', 'dashView', 'altView', 'blacklistView', 'favoritesView', 'exportView', 'settingsView', 'newView', 'filesView', 'batchView', 'watchView']
+    ['authorView', 'dashView', 'altView', 'blacklistView', 'exportView', 'settingsView', 'newView', 'filesView', 'batchView', 'watchView']
         .forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.classList.add('hidden');
@@ -7875,22 +7930,10 @@ function setFavCount(v) {
     renderFavOpts();
 }
 
+// 2026-11-29：「获取最近收藏」不再是独立页面，转发到批量页的「最近收藏」页签。
+// 保留函数名：侧边栏分发、详情页返回、以及临时打印过的旧链接都还指着它。
 function openFavoritesView() {
-    forceCloseDetail();
-    rememberViewScroll();
-    state.view = 'favorites';
-    state.returnView = 'favorites';
-    hideAllViews();
-    document.getElementById('favoritesView').classList.remove('hidden');
-    animateViewEnter('favoritesView', 'neutral');
-    clearSideActive();
-    document.querySelectorAll('#featureList .side-item').forEach(i => i.classList.toggle('active', i.dataset.action === 'fetchFavorites'));
-    const eb = document.getElementById('exportBtn');
-    if (eb) eb.classList.add('hidden');
-    restoreViewScroll('favorites');
-    renderFavOpts();
-    // 不再清空结果：切换页面保留已获取的作者，只有点「清空」才重置
-    renderFavoritesState();
+    return openBatchView('fav');
 }
 
 // 有已抓取结果时，按缓存结果重绘；否则显示占位提示
@@ -8045,12 +8088,14 @@ function setFavCat(cat) {
 // 从「获取最近收藏」结果点作者名 → 进入本地作者详情页（返回时回到收藏结果页，进度不丢）
 function openFavAuthor(localUid) {
     if (!localUid) { showToast('这个作者还没有本地账号'); return; }
-    // 记住返回目标 + 滚动位置，再隐藏收藏视图，让 openAuthor 干净地切到详情页
-    state.returnView = 'favorites';
+    // 记住返回目标 + 滚动位置，再隐藏批量页，让 openAuthor 干净地切到详情页。
+    // 2026-11-29 收藏并入批量页：返回时落回「最近收藏」页签（原来回独立页）。
+    state.returnView = 'batch';
+    batchViewState.tab = 'fav';
     rememberViewScroll();
-    state.view = 'favorites';
-    const favView = document.getElementById('favoritesView');
-    if (favView) favView.classList.add('hidden');
+    state.view = 'batch';
+    const bv = document.getElementById('batchView');
+    if (bv) bv.classList.add('hidden');
     openAuthor(localUid, undefined, 'forward');
 }
 

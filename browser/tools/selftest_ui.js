@@ -74,7 +74,8 @@ try {
         + ' afPutParams, afSentence, watchFixOptions, watchFixVisible,'
         + ' filesState, renderFilesTabs, dashState, dashViewHtml, dashSeries, dashShiftDay,'
         + ' wvState, wvCardHtml, wvRowHtml, wvListSig, WV_PAGE, wvAppendRows,'
-        + ' cacheRowHtml, saveCacheCap };';
+        + ' cacheRowHtml, saveCacheCap, BATCH_TABS, BATCH_TAB_PANES, batchViewState,'
+        + ' renderBatchViewTabs };';
     vm.runInContext(SRC + EXPORTS, sandbox, { filename: 'app.js' });
 } catch (e) {
     console.log('  FAIL app.js 在打桩环境里跑不起来：' + e.message);
@@ -645,6 +646,27 @@ chk('输入框带范围 50 ~ 102400', /min="50"/.test(capH) && /max="102400"/.te
 chk('改值走 saveCacheCap 且带上目标', /onchange="saveCacheCap\('thumb'/.test(capH), '');
 chk('两个按钮还在（清理超额 / 全部清空）',
     capH.indexOf('清理超额') >= 0 && capH.indexOf('全部清空') >= 0, '');
+
+console.log('\n[15] 批量页三个页签（2026-11-29：最近收藏并入 + 顶部一排）');
+chk('三个页签齐全（资料获取 / 新作品检测 / 最近收藏）',
+    T.BATCH_TABS.length === 3 && T.BATCH_TABS[2][0] === 'fav', JSON.stringify(T.BATCH_TABS));
+chk('默认落在「资料获取」', T.batchViewState.tab === 'profile', T.batchViewState.tab);
+chk('三个 pane 容器对得上',
+    T.BATCH_TAB_PANES.profile === 'paneProfile' && T.BATCH_TAB_PANES.nc === 'paneNc'
+    && T.BATCH_TAB_PANES.fav === 'paneFav', '');
+// renderBatchViewTabs 写 #batchTabs（打桩取 DOM）
+const cellsT = {};
+const prevGetT = sandbox.document.getElementById;
+const prevQsaT = sandbox.document.querySelectorAll;
+sandbox.document.getElementById = (id) => (cellsT[id] = cellsT[id] || el());
+sandbox.document.querySelectorAll = () => [];
+T.renderBatchViewTabs();
+const tabHtml = (cellsT['batchTabs'] || {}).innerHTML || '';
+chk('页签是按钮且带 data-tab', /class="batch-tab[^"]*"[^>]*data-tab="fav"/.test(tabHtml), tabHtml.slice(0, 200));
+chk('当前页签带 active', /class="batch-tab active"[^>]*data-tab="profile"/.test(tabHtml), '');
+chk('页签文案不带 emoji（和文件管理一致）', !/[\u{1F300}-\u{1FAFF}]/u.test(tabHtml), '');
+sandbox.document.getElementById = prevGetT;
+sandbox.document.querySelectorAll = prevQsaT;
 
 console.log('\n========================');
 if (FAIL.length) {

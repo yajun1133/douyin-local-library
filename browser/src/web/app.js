@@ -10823,6 +10823,13 @@ function dashPlayIntro() {
                 if (c.dataset.dd) c.setAttribute('stroke-dasharray', c.dataset.dd);
             });
         }));
+        // 2026-11-30 用户报「鼠标放上去会不确定地变灰、所有段乱成一团」：
+        // 根因是行内 transition-delay（按角度 0~620ms 递增）动画结束后仍留在元素上，
+        // 之后任何属性变化（包括 hover）都按各自延迟生效，各段先后不同 → 看着乱。
+        // 动效跑完（620 延迟 + 500 时长 ≈ 1.2s）把行内 delay 摘掉，transition 只留 dasharray。
+        setTimeout(() => {
+            ring.querySelectorAll('.dash-ring-seg').forEach((c) => c.style.removeProperty('transition-delay'));
+        }, 1500);
     }
 
     // 数字滚动：600ms easeOut，末帧直接写终值，避免浮点尾数（如 36121.999）。
@@ -10880,13 +10887,14 @@ function setDashRange(k) {
 function dashViewHtml(intro) {
     const st = dashState;
     if (!st.data) {
-        return `<div class="dash-grid"><div class="dash-left"><div class="dash-row"><div class="dash-main"><div class="dash-card">
+        return `<div class="dash-grid"><div class="dash-main"><div class="dash-card">
             <div class="dash-head"><div class="dash-head-text">
                 <h3 class="dash-title">作品发布分布</h3>
                 <p class="dash-sub">${st.err ? '读取失败：' + escapeHtml(st.err) + '（点右上角刷新重试）' : '读取中…'}</p>
             </div></div></div></div>
-            <aside class="dash-side">${dashStatusRingHtml()}</aside></div>
-            ${dashTierLineHtml()}</div>${dashWatchCardHtml()}</div>`;
+            <aside class="dash-side">${dashStatusRingHtml()}</aside>
+            ${dashWatchCardHtml()}
+            ${dashTierLineHtml()}</div>`;
     }
     const p = st.data;
     const rows = dashSeries();
@@ -10927,8 +10935,6 @@ function dashViewHtml(intro) {
         onclick="setDashRange(${k})">${t}</button>`).join('');
 
     return `<div class="dash-grid">
-    <div class="dash-left">
-    <div class="dash-row">
     <div class="dash-main">
     <div class="dash-card">
         <div class="dash-head">
@@ -10956,10 +10962,8 @@ function dashViewHtml(intro) {
         最近几根的高度就是追更当天的收获。鼠标放到柱子上看体积。</p>
     </div>
     <aside class="dash-side">${dashStatusRingHtml(intro)}</aside>
-    </div>
-    ${dashTierLineHtml()}
-    </div>
     ${dashWatchCardHtml()}
+    ${dashTierLineHtml()}
     </div>`;
 }
 
@@ -11020,55 +11024,59 @@ function dashWatchCardHtml() {
         <div class="dash-w-kv">今日已查 <b>${dashFmt(w.req_today)}</b> 次</div>
         <div class="dash-w-kv">在追 <b>${dashFmt(w.enabled)}</b> / ${dashFmt(w.count)} 位</div>
         <div class="dash-w-kv">${escapeHtml(nextTxt)}</div>
-        ${noApi ? `<div class="dash-w-kv dash-w-warn">连空 ${dashFmt(noApi)} 位 · 接口查不到但本地有作品</div>` : ''}
+        ${noApi ? `<div class="dash-w-kv dash-w-warn" title="这些账号接口查不到，但本地有作品">连空 ${dashFmt(noApi)} 位</div>` : ''}
         <div class="dash-w-tiers">${rows}</div>
     </div>
     </aside>`;
 }
 
-// ===== 下方：沸档作者近 14 天走势（2026-11-30 用户要求）=====
+// ===== 右侧：沸档作者近 14 天走势（2026-11-30；同日按用户要求从「下方通栏」改成横排小卡）=====
 // 口径见后端 _tier_history()：**某天发布 ≥2 条作品 = 那天算沸档附近**（日粒度近似）。
-// 最后一个点是今天、还没过完，数值天然偏低 —— 副标题必须写出来，否则用户会以为
-// 「今天怎么突然掉到 7 个」。
+// 最后一个点是今天、还没过完，数值天然偏低 —— 这段单独画虚线；口径说明挂在标题 title 上，
+// 卡片只有 290px 宽，常驻的长副标题会把图挤没，所以只留一行 11px 的短提示。
 function dashTierLineHtml() {
     const h = dashState.tierHist;
-    const head = (sub) => `<div class="dash-head"><div class="dash-head-text">
-        <h3 class="dash-title">沸档作者${h && h.span ? ' · 近 ' + h.span + ' 天' : ''}</h3>
-        <p class="dash-sub">${sub}</p></div></div>`;
-    if (!h) return `<div class="dash-card dash-line-card">${head('读取中…')}</div>`;
+    const span = (h && h.span) || 14;
+    if (!h) {
+        return `<div class="dash-card dash-line-card">
+            <div class="dash-line-head"><h3 class="dash-line-title">沸档 · 近 ${span} 天</h3></div>
+            <div class="dash-line-empty">读取中…</div></div>`;
+    }
     const rows = h.days || [];
     const n = rows.length;
-    if (n < 2) return `<div class="dash-card dash-line-card">${head('数据不足（至少需要两天）')}</div>`;
+    if (n < 2) {
+        return `<div class="dash-card dash-line-card">
+            <div class="dash-line-head"><h3 class="dash-line-title">沸档 · 近 ${span} 天</h3></div>
+            <div class="dash-line-empty">数据不足（至少两天）</div></div>`;
+    }
     const cur = Number(rows[n - 1].n) || 0;
-    const vals = rows.map((r) => Number(r.n) || 0);
-    const max = Math.max(1, ...vals);
-    const min = Math.min(...vals);
     const W = 1000;
     const H = 190;
     const PADX = 4;
     const PADY = 14;
     const spanX = W - PADX * 2;
     const spanY = H - PADY * 2;
+    const max = Math.max(1, ...rows.map((r) => Number(r.n) || 0));
     const pts = rows.map((r, i) => {
         const x = PADX + (i * spanX) / (n - 1);
         const y = PADY + spanY - ((Number(r.n) || 0) / max) * spanY;
         return [x, y];
     });
-    const line = pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
-    // 最后一段（今天）画成虚线：今天还没过完，数值天然偏低，实线会让人误读成「突然凉了」
-    const solid = pts.slice(0, Math.max(1, n - 1)).map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
-    const tail = pts.slice(Math.max(0, n - 2)).map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
-    const area = 'M' + PADX + ',' + (H - PADY)
-        + ' L' + line.replace(/ /g, ' L')
+    const toPt = (p) => p[0].toFixed(1) + ',' + p[1].toFixed(1);
+    const line = pts.map(toPt).join(' ');
+    // 最后一段（今天）画虚线：今天还没过完，实线会让人误读成「突然凉了」
+    const solid = pts.slice(0, Math.max(1, n - 1)).map(toPt).join(' ');
+    const tail = pts.slice(Math.max(0, n - 2)).map(toPt).join(' ');
+    const area = 'M' + PADX + ',' + (H - PADY) + ' L' + line.replace(/ /g, ' L')
         + ' L' + (W - PADX) + ',' + (H - PADY) + ' Z';
     const labIdx = [0, Math.floor((n - 1) / 2), n - 1];
     const labs = labIdx.map((i) => '<span>' + escapeHtml(String(rows[i].d).slice(5)) + '</span>').join('');
+    const tips = escapeHtml(h.approx || '每天发布 ≥2 条作品的作者数（日粒度近似）')
+        + ' · 今天还没过完，最后一点是截至现在的累计';
     return `<div class="dash-card dash-line-card">
-        ${head(escapeHtml(h.approx || '每天发布 ≥2 条作品的作者数（日粒度近似）')
-            + ' · 今天还没过完，最后一点是截至现在的累计')}
-        <div class="dash-line-top">
-            <b>${dashFmt(cur)}</b><span>位今天在沸档</span>
-            <em class="dash-line-range">区间 ${dashFmt(min)} ~ ${dashFmt(max)}</em>
+        <div class="dash-line-head">
+            <h3 class="dash-line-title" title="${tips}">沸档 · 近 ${span} 天</h3>
+            <div class="dash-line-cur"><b>${dashFmt(cur)}</b><span>今天</span></div>
         </div>
         <div class="dash-line-plot">
             <svg class="dash-line-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"
@@ -11081,6 +11089,7 @@ function dashTierLineHtml() {
             </svg>
         </div>
         <div class="dash-x">${labs}</div>
+        <p class="dash-line-note" title="${tips}">今天未过完，末点为当前累计</p>
     </div>`;
 }
 
@@ -11139,7 +11148,7 @@ function dashStatusRingHtml(intro) {
         const delay = Math.round(off / C * ARC_DUR);
         const seg = `<circle class="dash-ring-seg" r="${R}" cx="80" cy="80" fill="none" stroke="${color}"
             stroke-width="${SW}" stroke-dasharray="${intro ? '0 ' + C.toFixed(2) : dd}"
-            data-dd="${dd}" style="transition-delay:${delay}ms"
+            data-dd="${dd}"${intro ? ` style="transition-delay:${delay}ms"` : ''}
             stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 80 80)">
             <title>${escapeHtml(label)} ${dashFmt(n)} 位 · ${(n / total * 100).toFixed(1)}%</title>
         </circle>`;

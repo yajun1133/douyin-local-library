@@ -4308,7 +4308,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c220';
+    content: 'v20261115c223';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -7918,7 +7918,7 @@ details > summary:focus-visible {
 /* ===== 仪表盘（2026-11-28）：视觉照用户给的参考图 ——
    白卡片 / 大标题 / 灰副标题 / 一条浅分隔线 / 无纵轴刻度无网格线 / 底部只三个日期。
    柱子用橙红直角，间距 5px；不设圆角是因为参考图是齐边柱。 */
-.dash-body { max-width: 1180px; }
+.dash-body { max-width: 1500px; }
 .dash-card {
     background: var(--panel);
     border: 1px solid var(--border);
@@ -8068,24 +8068,18 @@ details > summary:focus-visible {
    只对「资料获取」页签有意义，切走会收起）。 */
 .fav-spacer { margin-left: auto; }
 
-/* ===== 仪表盘布局（2026-11-30 三块改版）=====
-   用户要求：左上保留柱状图 + 扇形图，追更方块放扇形图右边、档位竖向排列，沸档折线放下方。
-   所以是两级 grid：
-     .dash-grid  左列（占满）| 右列 300px（追更方块）
-     .dash-row   左列里再分：柱状图 1.6fr | 环形图 1fr
-   原来 2026-11-29 的 .dash-layout 两栏已废弃（HTML 里不再有该类）。 */
+/* ===== 仪表盘布局（2026-11-30 第二版：四块一横排）=====
+   用户要求：折线图不要另起一行，和上面一横排、缩小靠右；**柱状图不许被压缩**。
+   所以四列 + fr 分配：柱状图 minmax(400px, 1.6fr) / 环形 .85fr / 追更 210px / 折线 285px。
+   1368px 内容区下实测：柱状图 537px（上一版 519，没有缩小）。窄屏退成两列 → 单列。
+   2026-11-30 第一版的 .dash-left / .dash-row 两级嵌套随之废弃。 */
 .dash-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 300px;
+    /* 2026-11-30 定稿：柱状图权重提到 1.75fr（实测 538px，比上一版 519 还宽），
+       追更 / 折线改成 200 / 270，省下的宽度全部还给柱状图 —— 用户明确要求不许压缩它。 */
+    grid-template-columns: minmax(400px, 1.75fr) minmax(228px, .85fr) 200px 270px;
     gap: 18px;
     align-items: start;
-}
-.dash-left { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
-.dash-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1.6fr) minmax(250px, 1fr);
-    gap: 18px;
-    align-items: stretch;
 }
 .dash-main { min-width: 0; }
 .dash-side { min-width: 0; }
@@ -8098,10 +8092,12 @@ details > summary:focus-visible {
     margin: 16px 0 12px;
 }
 .dash-ring { width: 168px; height: 168px; overflow: visible; }
-/* 鼠标落在整圈上时其它段变淡，落在哪一段就哪一段高亮 —— 8 段挤在一起时容易看清是哪块 */
-.dash-ring:hover .dash-ring-seg { opacity: .35; }
-.dash-ring .dash-ring-seg { transition: opacity .12s; }
-.dash-ring .dash-ring-seg:hover { opacity: 1; }
+/* 2026-11-30 用户报「鼠标放上去会不确定地变灰、所有段乱成一团」——
+   原来这里是「整圈 hover 时其它段 opacity .35、当前段恢复 1」。问题有两个：
+   ① 鼠标停在段与段的缝隙或中间空白处时不命中任何一段，整圈一起变淡，看着全乱；
+   ② 入场动效给每段留下行内 transition-delay（0~620ms），hover 变色各段慢半拍。
+   现在直接去掉整套 hover 变淡，只保留 SVG 原生 <title> 提示（悬停看数值）。
+   段本身不做任何悬停变化，鼠标怎么移都不会再「抖」。 */
 .dash-ring-center {
     position: absolute; inset: 0;
     display: flex; flex-direction: column;
@@ -8134,14 +8130,12 @@ details > summary:focus-visible {
     margin-top: 14px; font-size: 12px; line-height: 1.7; color: var(--text-muted);
 }
 
-/* 窄屏：先把右侧追更方块掉到最下方，再窄就把柱状图和环形图也竖起来 */
-@media (max-width: 1180px) {
-    .dash-grid { grid-template-columns: minmax(0, 1fr); }
-    .dash-watch { order: 3; }
-    .dash-watch-card { height: auto; }
+/* 窄屏：四块先退成 2×2，再退成单列。柱状图在 400px 以下就没法看了，所以 1300 就换行 */
+@media (max-width: 1300px) {
+    .dash-grid { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
 }
-@media (max-width: 860px) {
-    .dash-row { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 900px) {
+    .dash-grid { grid-template-columns: minmax(0, 1fr); }
     .dash-ring-card { height: auto; }
 }
 
@@ -8161,8 +8155,10 @@ details > summary:focus-visible {
     from { transform: scaleY(0); }
     to { transform: scaleY(1); }
 }
+/* 只对 dasharray 过渡。**不要再给 opacity 加 transition**（2026-11-30 用户报的
+   「悬停不确定地变灰」就是它 + 行内 transition-delay 混在一起造成的）。 */
 .dash-ring .dash-ring-seg {
-    transition: opacity .12s, stroke-dasharray .5s cubic-bezier(.4, 0, .2, 1);
+    transition: stroke-dasharray .5s cubic-bezier(.4, 0, .2, 1);
 }
 #dashBody.dash-in .dash-card {
     animation: dashCardLift .5s cubic-bezier(.22, .85, .28, 1) both;
@@ -8174,7 +8170,7 @@ details > summary:focus-visible {
 @media (prefers-reduced-motion: reduce) {
     .dash-svg.dash-anim rect { animation: none; }
     #dashBody.dash-in .dash-card { animation: none; }
-    .dash-ring .dash-ring-seg { transition: opacity .12s; }
+    .dash-ring .dash-ring-seg { transition: none; }
 }
 
 /* ===== 2026-11-30 仪表盘：右侧追更方块 + 下方沸档折线 =====
@@ -8216,18 +8212,23 @@ details > summary:focus-visible {
 .dash-wt-bar { height: 6px; border-radius: 3px; background: #f1f5f9; overflow: hidden; }
 .dash-wt-bar i { display: block; height: 100%; border-radius: 3px; background: rgba(232, 85, 31, .55); }
 
-.dash-line-top { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 4px; }
-.dash-line-top b {
-    font-size: 24px; font-weight: 750; color: var(--text);
+/* 折线卡缩成 285px 宽的一格（2026-11-30 用户要求「放小一点、靠右同一横排」）：
+   标题 + 今天的数字挤一行，口径说明沉到最下面一行小字，长解释挂 title。 */
+.dash-line-card { display: flex; flex-direction: column; }
+.dash-line-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.dash-line-title { font-size: 13.5px; font-weight: 650; color: var(--text); cursor: help; white-space: nowrap; }
+.dash-line-cur { display: flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+.dash-line-cur b {
+    font-size: 19px; font-weight: 750; color: var(--text);
     font-variant-numeric: tabular-nums; letter-spacing: -.02em;
 }
-.dash-line-top span { font-size: 12px; color: var(--text-muted); }
-.dash-line-range {
-    margin-left: auto; font-style: normal;
-    font-size: 11.5px; color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
-}
-.dash-line-plot { height: 170px; }
+.dash-line-cur span { font-size: 11px; color: var(--text-muted); }
+.dash-line-plot { height: 132px; margin-top: 10px; }
+.dash-line-empty { margin-top: 14px; font-size: 12px; color: var(--text-muted); }
+.dash-line-note { margin-top: 8px; font-size: 11px; color: var(--text-muted); line-height: 1.5; }
+/* 折线卡里的三个日期：卡片窄，间距比柱状图那处收一点 */
+.dash-line-card .dash-x { margin-top: 8px; }
+.dash-line-card .dash-x span { font-size: 11px; }
 .dash-line-svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .dash-line-stroke {
     fill: none; stroke: #e8551f; stroke-width: 2;

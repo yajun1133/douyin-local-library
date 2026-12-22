@@ -749,12 +749,14 @@ T.dashState.tierHist = {
     approx: '每天发布 ≥2 条作品的作者数（日粒度近似）',
 };
 const lh = T.dashTierLineHtml();
-chk('折线：标题写「沸档作者 · 近 14 天」', /沸档作者 · 近 14 天/.test(lh), '');
+chk('折线：标题写「沸档 · 近 14 天」', /沸档 · 近 14 天/.test(lh), '');
 chk('折线：画出折线与面积', /polyline/.test(lh) && /dash-line-area/.test(lh) && /dash-line-stroke/.test(lh), '');
 chk('折线：底部三个日期（起 / 中 / 尾）',
     (lh.match(/dash-x[\s\S]*?<\/div>/)[0].match(/<span/g) || []).length === 3, '');
-chk('折线：今天在沸档的数字 + 区间', /位今天在沸档/.test(lh) && /区间 \d+ ~ \d+/.test(lh), '');
-chk('折线：写明「今天还没过完」', /今天还没过完/.test(lh), '');
+// 最后一点（今天）是 60 + (13%5)*4 = 72
+chk('折线：右上角写今天的数字', /class="dash-line-cur"><b>72<\/b>/.test(lh), '');
+chk('折线：写明「今天未过完，末点为当前累计」', /今天未过完，末点为当前累计/.test(lh), '');
+chk('折线：最后一段单独画虚线（今天没过完）', /dash-line-tail/.test(lh), '');
 chk('折线：没有 undefined / NaN', !/undefined|NaN/.test(lh), '');
 T.dashState.tierHist = null;
 chk('折线：没数据 → 读取中', /读取中/.test(T.dashTierLineHtml()), '');
@@ -767,9 +769,10 @@ T.dashState.watch = {
 };
 T.dashState.range = 30;
 const full = T.dashViewHtml();
-chk('布局：dash-grid > dash-left（dash-row + 折线）+ dash-watch',
-    /dash-grid/.test(full) && /dash-row/.test(full)
-    && /dash-watch/.test(full) && /dash-line-card/.test(full), '');
+chk('布局：四块直接并排（柱 / 环 / 追更 / 折线），没有中间嵌套层',
+    /class="dash-main"/.test(full) && /class="dash-side"/.test(full)
+    && /class="dash-watch"/.test(full) && /dash-line-card/.test(full)
+    && full.indexOf('dash-left') < 0 && full.indexOf('dash-row') < 0, '');
 chk('布局：维护中心已彻底移除',
     full.indexOf('维护中心') < 0 && full.indexOf('dash-maint') < 0, '');
 

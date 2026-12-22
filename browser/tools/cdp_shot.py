@@ -24,6 +24,8 @@
     SHOT_W / SHOT_H   视口 CSS 像素（如 1600 / 980）。不设就用窗口默认 1700x1000
     SHOT_DPR          像素密度（只影响清晰度，不改布局），默认 1
     SHOT_CLIP         "x,y,w,h[,scale]" 局部放大截图
+    SHOT_HOVER        "x,y"：截图前把鼠标真实移到该点（验 :hover 效果时必须用，
+                      用 JS 伪造 MouseEvent 不会触发 CSS :hover）
     SHOT_BROWSER      浏览器 exe 全路径（默认自动找 Edge，再找 Chrome）
 
 注意：
@@ -206,6 +208,30 @@ def main():
         if r.get("exceptionDetails"):
             print("JS 异常:", json.dumps(r["exceptionDetails"], ensure_ascii=False)[:800])
         time.sleep(0.8)
+
+    # SHOT_HOVER="x,y"：在截图前把鼠标真实移到页面坐标 (x, y) 上。
+    # 为什么需要它（2026-11-30）：验「鼠标放到环形图某一块上，那一块突出」这类悬停效果时，
+    # JS 的 el.dispatchEvent(new MouseEvent(...)) 不会触发 CSS :hover（浏览器只认真实指针），
+    # 必须走 Input.dispatchMouseEvent 才能让 :hover 生效，截图才拍得到。
+    hover = os.environ.get("SHOT_HOVER", "")
+    if hover:
+        try:
+            hx, hy = [float(v) for v in hover.split(",")[:2]]
+            send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": hx, "y": hy,
+                                              "buttons": 0, "pointerType": "mouse"})
+            time.sleep(0.45)
+        except (ValueError, TypeError) as e:  # noqa: BLE001
+            print("SHOT_HOVER 解析失败（要写成 x,y）：%s" % e)
+
+    # SHOT_AFTER_JS：悬停之后再执行一段 JS 并打印结果（验 :hover 的实际计算值）。
+    # 顺序必须是「先移鼠标、再读样式」，否则读到的是悬停前的值。
+    after = os.environ.get("SHOT_AFTER_JS", "")
+    if after:
+        ra = send("Runtime.evaluate", {"expression": after, "awaitPromise": True, "returnByValue": True})
+        print("JS 结果（悬停后）:", json.dumps(ra.get("result", {}).get("value"), ensure_ascii=False)[:2000])
+        if ra.get("exceptionDetails"):
+            print("JS 异常（悬停后）:", json.dumps(ra["exceptionDetails"], ensure_ascii=False)[:800])
+        time.sleep(0.35)
 
     shot_params = {"format": "png", "captureBeyondViewport": False}
     clip = os.environ.get("SHOT_CLIP", "")

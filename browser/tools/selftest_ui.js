@@ -701,11 +701,17 @@ chk('intro：指标初值从 0 起，并带 data-v / data-fmt',
     && /data-fmt="bytes">0 B</.test(pi), '');
 const ri = T.dashStatusRingHtml(true);
 chk('intro：环形段从 0 长度起', /stroke-dasharray="0 [\d.]+"/.test(ri), ri.slice(0, 220));
-chk('intro：环形段带最终长度 data-dd 与 transition-delay',
-    (ri.match(/data-dd="[\d.]+ [\d.]+"/g) || []).length === 2 && /transition-delay:\d+ms/.test(ri), '');
+chk('intro：环形段带最终长度 data-dd',
+    (ri.match(/data-dd="[\d.]+ [\d.]+"/g) || []).length === 2, '');
+// 2026-11-30：错峰延迟必须写在 --seg-delay 变量上，不能写 transition-delay。
+// 后者是 longhand，会作用于该元素所有 transition，动画结束后残留 → 悬停时各段慢半拍。
+chk('intro：错峰延迟走 --seg-delay，不写 transition-delay',
+    /--seg-delay:\d+ms/.test(ri) && !/transition-delay/.test(ri), '');
 const rn2 = T.dashStatusRingHtml();
 chk('非 intro：环形直接给最终长度（不重播）',
     !/stroke-dasharray="0 /.test(rn2) && /data-dd=/.test(rn2), '');
+chk('非 intro：不写错峰变量（切换区间不该再等一段段展开）',
+    !/--seg-delay/.test(rn2), '');
 const pn2 = T.dashViewHtml();
 chk('非 intro：指标直接写终值（不再从 0 滚）',
     (pn2.match(/class="dash-mv" data-v="\d+" data-fmt="num">0</g) || []).length === 0,

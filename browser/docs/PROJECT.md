@@ -763,7 +763,7 @@ DouK 的 `IMAGE_INDEX = -1` / `VIDEO_INDEX = -1` 就是取最后一份。之前�
 - `backToList()` 里有 `returnView === 'dashboard'` 分支 —— 目前仪表盘不打开详情，但分支要齐，否则以后加「点柱子看作品」会一律退回作者列表。
 - **入场动效（2026-11-30）**：柱子 `scaleY` 依次升起 / 环形顺时针展开 / 四格数字 0→终值滚动 / 卡片上浮 10px，只在 `openDashboardView()` 后的首次渲染播一次（`dashState.played`），切区间不重播。细节见附录 A 2026-11-30 条。
 - **四块一横排（2026-11-30 定稿）**：从左到右 = 发布分布柱状图（1.75fr，**不许压缩**）/ 账号状态环形图 / 「追更运行中」方块（200px，档位竖向排列 + 占比条，点整块进追更页）/ 「沸档 · 近 14 天」折线（270px，最小、靠右）。`.dash-grid` 四列 grid，1368px 内容区下实测 544 + 264 + 200 + 270；≤1300 退成 2×2，≤900 单列。数据来自 `/api/watch/summary`（轻量聚合，**不是** `/api/watch/status` 那 947 KB 明细）与 `/api/watch/tier_history`。四路并行，任一路失败只让对应卡片停在「读取中…」。
-- **环形图不做 hover 变淡（2026-11-30 用户报「放上去不确定地变灰、所有段乱成一团」）**：原来整圈 hover 时其它段 `opacity:.35`，鼠标落在段间缝隙或中间空白时不命中任何段 → 整圈一起淡；再叠加入场动效留下的行内 `transition-delay`（0~620ms），各段慢半拍。现在**去掉整套 hover 变淡**，只保留 SVG 原生 `<title>` 悬停提示；`dashPlayIntro` 在 1.5s 后清掉行内 `transition-delay`，段只对 `stroke-dasharray` 过渡。
+- **环形图悬停：只突出鼠标所在的那一块（2026-11-30）**：`stroke-width` 22 → 28 + `brightness(1.1)` + 投影，其它段保持原样。**刻意不淡化其它段** —— 旧写法（整圈 hover 时其它段 `opacity:.35`）在鼠标落到段间缝隙或中心空白处时不命中任何段，整圈一起淡，用户原话是「不确定地变灰、所有段乱成一团」。错峰延迟改用行内 `--seg-delay` 变量、只绑给 `stroke-dasharray`，**不能写 `transition-delay`**（longhand 会作用于该元素所有过渡，动画结束后残留 → 悬停时各段慢半拍）。
 - **沸档折线的口径（重要）**：后端 `_tier_history()` 按「某天发布 ≥2 条作品」算该天在沸档附近的作者数 —— 真 `tier_of()` 要秒级 `create_time`，而 data.json 只有日期，只能退到日粒度近似；好处是和左边柱状图同一份数据（柱高那天线一般也高）。**最后一点是今天、还没过完**，所以折线最后一段画虚线，副标题也写明「今天还没过完」。
 
 **文件管理**顶部一排横向 chip（原来是三段 section 纵向堆着，回收站要滚到底才看得见）：
@@ -938,8 +938,8 @@ PY="C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.ex
   ③ **新接口 `/api/watch/tier_history?days=14`**：`_tier_history()` 遍历 data.json 的 works，按 (uid, 日期) 计数，某天 ≥2 条即算该天在沸档附近 —— **日粒度近似**（真 `tier_of()` 要秒级 create_time，data.json 只有日期），和发布分布柱状图同源。缓存 key 用 data.json mtime+size：命中 1ms，冷启约 0.5s。
   ④ **折线画法**：SVG `polyline` + 面积。`preserveAspectRatio="none"` 会把线宽一起拉伸，所以必须带 `vector-effect="non-scaling-stroke"`；**最后一段单独画虚线**（今天没过完、数值天然偏低，实线会被读成「突然凉了」）。卡片只有 270px，长口径说明挂标题 `title`，常驻只留一行 11px「今天未过完，末点为当前累计」。
   ⑤ **移除**：`dashMaintHtml` / `dashOpenFiles` / `.dash-bar` / `.dash-maint` 全部删除；`refreshDashboard` 从 6 路降到 4 路（publish_stats / data_health / watch/summary / tier_history）。`/api/data_health` 的 `no_sec` / `no_cover` / `no_status` 字段**保留**（成本几乎为零，设置页以后可能用）。
-  ⑥ **环形图 hover 变灰（用户报「不确定地变灰、所有段乱成一团」）**：两个原因叠加 —— ① 整圈 hover 让其它段 `opacity:.35`，鼠标落在段间缝隙或中间空白时不命中任何段，整圈一起淡；② 入场动效给每段写了行内 `transition-delay`（0~620ms），它对**所有**属性变化生效，鼠标 hover 时各段慢半拍。修法：**删掉整套 hover 变淡**（只留 SVG 原生 `<title>` 提示）、`transition-delay` 只在 `intro=true` 时写、`dashPlayIntro` 在 1.5s 后 `removeProperty('transition-delay')`，段只对 `stroke-dasharray` 过渡。
-  ⑦ **验证**：真页面 1600×1000 → `gridCols = 543.8px 264.2px 200px 270px`、柱状图 544（不压缩）、折线 x=1312 在最右、14 个点（13 实线 + 2 点虚线）、段 `transitionDelay` 已清空、`transition` 只剩 `stroke-dasharray`、`scrollWidth == clientWidth`。`selftest_ui [18]` 改写 18 项全过。顺手修了一条过时断言：原「没有网格线」查字符串 `dash-grid`，撞上新布局类名，改成查 `<line>` 标签。
+  ⑥ **环形图悬停（用户两次反馈）**：先是「不确定地变灰、所有段乱成一团」—— 根因是整圈 hover 让其它段 `opacity:.35`，鼠标落在段间缝隙或中心空白处不命中任何段，整圈一起淡；叠加行内 `transition-delay`（0~620ms）残留，hover 时各段慢半拍。改成「只突出当前段」：`stroke-width` 22→28 + `brightness(1.1)` + 投影，**其它段不动**；延迟改用 `--seg-delay` 变量只绑 `stroke-dasharray`，不再写 `transition-delay`（longhand 作用于所有过渡，才会「不确定」）。
+  ⑦ **验证**：真页面 1600×1000 → `gridCols = 543.8px 264.2px 200px 270px`、柱状图 544（不压缩）、折线 x=1312 在最右、14 个点（13 实线 + 2 点虚线）、`scrollWidth == clientWidth`。悬停用 CDP 真实鼠标事件（`SHOT_HOVER`）验证：命中 `#d97706` 段 `strokeWidth=28、:hover=1`，其余 7 段全 22；鼠标移到中心空白处 → 8 段全 22（不会整圈变）。`selftest_ui [17]/[18]` 共 21 项通过，含「错峰延迟走 `--seg-delay`、不写 `transition-delay`」的回归断言。顺手修了一条过时断言：原「没有网格线」查字符串 `dash-grid`，撞上新布局类名，改成查 `<line>` 标签。
 
 - **2026-11-30 仪表盘入场动效（柱子升起 / 环形展开 / 数字滚动 / 卡片上浮）**
   ① **需求**（用户原话）：「仪表盘界面加个动效」。给出的四个方向里选了「打开时入场动效」。

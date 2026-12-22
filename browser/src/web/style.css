@@ -4308,7 +4308,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c223';
+    content: 'v20261115c225';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -8092,12 +8092,10 @@ details > summary:focus-visible {
     margin: 16px 0 12px;
 }
 .dash-ring { width: 168px; height: 168px; overflow: visible; }
-/* 2026-11-30 用户报「鼠标放上去会不确定地变灰、所有段乱成一团」——
-   原来这里是「整圈 hover 时其它段 opacity .35、当前段恢复 1」。问题有两个：
-   ① 鼠标停在段与段的缝隙或中间空白处时不命中任何一段，整圈一起变淡，看着全乱；
-   ② 入场动效给每段留下行内 transition-delay（0~620ms），hover 变色各段慢半拍。
-   现在直接去掉整套 hover 变淡，只保留 SVG 原生 <title> 提示（悬停看数值）。
-   段本身不做任何悬停变化，鼠标怎么移都不会再「抖」。 */
+/* 2026-11-30 历史：这里曾经是「整圈 hover 时其它段 opacity .35、当前段恢复 1」，
+   用户报「鼠标放上去不确定地变灰、所有段乱成一团」—— 根因是鼠标落在段间缝隙或
+   中心空白处不命中任何段，整圈一起淡。现在改成「只突出鼠标所在的那一块」，
+   规则在文件末尾（.dash-ring-seg:hover：加粗 + 发亮，其它段保持原样）。 */
 .dash-ring-center {
     position: absolute; inset: 0;
     display: flex; flex-direction: column;
@@ -8155,10 +8153,22 @@ details > summary:focus-visible {
     from { transform: scaleY(0); }
     to { transform: scaleY(1); }
 }
-/* 只对 dasharray 过渡。**不要再给 opacity 加 transition**（2026-11-30 用户报的
-   「悬停不确定地变灰」就是它 + 行内 transition-delay 混在一起造成的）。 */
+/* 2026-11-30：三段过渡分开写 —— dasharray 带错峰延迟（--seg-delay 由 JS 按角度写入），
+   stroke-width / filter 是悬停反馈，**绝不能带延迟**：鼠标扫过时各段先后发亮，
+   就是用户说的「不确定、很乱」。也正因为延迟绑在变量上而不是 transition-delay 上，
+   动画结束后不用再清理。 */
 .dash-ring .dash-ring-seg {
-    transition: stroke-dasharray .5s cubic-bezier(.4, 0, .2, 1);
+    transition:
+        stroke-dasharray .5s cubic-bezier(.4, 0, .2, 1) var(--seg-delay, 0s),
+        stroke-width .14s ease,
+        filter .14s ease;
+}
+/* 悬停到哪一块，哪一块自己加粗 + 发亮（2026-11-30 用户要求）。
+   刻意**不**淡化其它段：鼠标落在段间缝隙或中间空白时不命中任何段，保持原样，
+   不会出现「整圈一起变灰」。 */
+.dash-ring .dash-ring-seg:hover {
+    stroke-width: 28;
+    filter: brightness(1.1) drop-shadow(0 2px 6px rgba(15, 23, 42, .3));
 }
 #dashBody.dash-in .dash-card {
     animation: dashCardLift .5s cubic-bezier(.22, .85, .28, 1) both;

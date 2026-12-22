@@ -10826,10 +10826,8 @@ function dashPlayIntro() {
         // 2026-11-30 用户报「鼠标放上去会不确定地变灰、所有段乱成一团」：
         // 根因是行内 transition-delay（按角度 0~620ms 递增）动画结束后仍留在元素上，
         // 之后任何属性变化（包括 hover）都按各自延迟生效，各段先后不同 → 看着乱。
-        // 动效跑完（620 延迟 + 500 时长 ≈ 1.2s）把行内 delay 摘掉，transition 只留 dasharray。
-        setTimeout(() => {
-            ring.querySelectorAll('.dash-ring-seg').forEach((c) => c.style.removeProperty('transition-delay'));
-        }, 1500);
+        // 现在改用行内 --seg-delay 变量，CSS 里只把它绑给 stroke-dasharray 这一个属性；
+        // 悬停加粗/发亮走另外两条无延迟的 transition，所以不用再定时清理。
     }
 
     // 数字滚动：600ms easeOut，末帧直接写终值，避免浮点尾数（如 36121.999）。
@@ -11148,7 +11146,7 @@ function dashStatusRingHtml(intro) {
         const delay = Math.round(off / C * ARC_DUR);
         const seg = `<circle class="dash-ring-seg" r="${R}" cx="80" cy="80" fill="none" stroke="${color}"
             stroke-width="${SW}" stroke-dasharray="${intro ? '0 ' + C.toFixed(2) : dd}"
-            data-dd="${dd}"${intro ? ` style="transition-delay:${delay}ms"` : ''}
+            data-dd="${dd}"${intro ? ` style="--seg-delay:${delay}ms"` : ''}
             stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 80 80)">
             <title>${escapeHtml(label)} ${dashFmt(n)} 位 · ${(n / total * 100).toFixed(1)}%</title>
         </circle>`;

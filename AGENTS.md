@@ -141,6 +141,15 @@ SHOT_W=1600 SHOT_H=980 "$PY" tools/cdp_shot.py "http://127.0.0.1:8723/" \
 
 无头环境验视频要带 `--autoplay-policy=no-user-gesture-required`，且用 **CDP 真鼠标事件**（`el.click()` 不算用户手势）。
 
+验 **:hover / 悬停效果**必须用 `SHOT_HOVER="x,y"`（走 CDP `Input.dispatchMouseEvent`）——
+JS 伪造 `new MouseEvent('mouseover')` 不会触发 CSS `:hover`，截图也拍不到。悬停生效后要读
+计算值（如 `strokeWidth`、`el.matches(':hover')`）用 `SHOT_AFTER_JS`，它在移完鼠标之后才执行：
+
+```bash
+SHOT_HOVER="1003,273" SHOT_AFTER_JS="(function(){var s=document.querySelector('.dash-ring-seg:hover');return s?getComputedStyle(s).strokeWidth:'none';})()" \
+  "$PY" tools/cdp_shot.py "http://127.0.0.1:8723/" "(async function(){await openDashboardView();await new Promise(r=>setTimeout(r,1800));return 'ready';})()" out.png openDashboardView
+```
+
 ### 2.6 「改好了」的判据
 
 语法过 → 相关自测过 → **真接口/真界面跑过一次**（返回值抄进交付说明）→ 想清影响面（有没有第二处同名逻辑）→ 现象确实变了。

@@ -10706,6 +10706,8 @@ const DASH_RANGES = [
 let dashState = {
     data: null, err: '', range: 30, rows: [], health: null, played: false,
     watch: null, tierHist: null,
+    // 追更卡片右边当前选中的档位（点一下切左边的折线）。不随 refresh 重置，记住用户的选择。
+    tierSel: 'boil',
 };
 
 // 卡片上浮用的临时 class 的清除定时器。存成模块级是为了「页面默认打开仪表盘」
@@ -10891,8 +10893,7 @@ function dashViewHtml(intro) {
                 <p class="dash-sub">${st.err ? '读取失败：' + escapeHtml(st.err) + '（点右上角刷新重试）' : '读取中…'}</p>
             </div></div></div></div>
             <aside class="dash-side">${dashStatusRingHtml()}</aside>
-            ${dashWatchCardHtml()}
-            ${dashTierLineHtml()}</div>`;
+            ${dashWatchLineHtml()}</div>`;
     }
     const p = st.data;
     const rows = dashSeries();
@@ -10960,135 +10961,123 @@ function dashViewHtml(intro) {
         最近几根的高度就是追更当天的收获。鼠标放到柱子上看体积。</p>
     </div>
     <aside class="dash-side">${dashStatusRingHtml(intro)}</aside>
-    ${dashWatchCardHtml()}
-    ${dashTierLineHtml()}
+    ${dashWatchLineHtml()}
     </div>`;
 }
 
-// ===== 追更体检条（2026-11-30）=====
-// 仪表盘补齐「系统现在有没有在干活」：运行状态 / 今日请求 / 冷却 / 在追人数 / 连空 / 六档分布。
-// 数据来自 /api/watch/summary（轻量聚合），不拉 /api/watch/status 那一兆的明细。
-// 档位胶囊直接复用追更页的 .wv-tag.boil… 那套 —— 颜色和文字必须两处一致，别再单独调一份色值。
+// ===== 追更卡片：左折线 + 右档位列表（2026-11-30 用户要求「这两样合成一张卡片」）=====
+// 顶部一行状态（运行中 / 今日已查 / 在追人数）；下面左边是折线、右边六档竖排。
+// 点右边任一档，左边折线就切到那一档近 14 天的作者数（六档都能回溯，口径见后端
+// _tier_history）。定档是手动设的固定间隔、没有历史，只显示数量、不可点。
+// 档位色和标签复用追更页 .wv-tag.boil… 那一套，两处必须一致。
 const DASH_TIERS = [['boil', '沸'], ['hot', '热'], ['warm', '温'], ['cool', '凉'],
     ['chill', '寒'], ['frozen', '冻'], ['fixed', '定档']];
+const DASH_TIER_COLOR = {
+    boil: '#b3143c', hot: '#c2410c', warm: '#96610a',
+    cool: '#1a5fb4', chill: '#51617a', frozen: '#8090a8',
+};
 
-// 时间戳（epoch 秒）→ 「13:02」，跨天补月-日
-function dashClock(ts) {
-    const d = new Date(Number(ts) * 1000);
-    if (isNaN(d.getTime())) return '';
-    const hm = dashPad2(d.getHours()) + ':' + dashPad2(d.getMinutes());
-    const now = new Date();
-    return d.toDateString() === now.toDateString()
-        ? hm : (dashPad2(d.getMonth() + 1) + '-' + dashPad2(d.getDate()) + ' ' + hm);
-}
-
-// ===== 右侧：追更状态方块（2026-11-30 用户要求「追更运行中放扇形图右边，做成方块，
-// 所有档位竖向排列」）=====
-// 数据来自 /api/watch/summary（轻量聚合），不拉 /api/watch/status 那一兆的明细。
-// 档位标签直接复用追更页的 .wv-tag.boil… 那套 —— 颜色和文字必须两处一致。
-function dashWatchCardHtml() {
+function dashWatchLineHtml() {
     const w = dashState.watch;
-    if (!w) {
-        return `<aside class="dash-watch"><div class="dash-card dash-watch-card">
-            <div class="dash-w-head"><span class="dash-bar-dot"></span><b>追更状态读取中…</b></div>
-        </div></aside>`;
-    }
-    const tiers = w.tiers || {};
-    const total = DASH_TIERS.reduce((s, [k]) => s + (Number(tiers[k]) || 0), 0) || 1;
-    // 竖向排列：档位标签 / 人数 / 占比条。有人的档才画；fixed = 手动定档，不是追更档位
-    const rows = DASH_TIERS.filter(([k]) => tiers[k]).map(([k, t]) => {
-        const n = Number(tiers[k]) || 0;
-        const pct = n / total * 100;
-        return `<div class="dash-wt" title="${t} ${dashFmt(n)} 位 · 占 ${pct.toFixed(1)}%">
-            <span class="wv-tag ${k === 'fixed' ? 'fix' : k}"><i class="wv-dot"></i>${t}</span>
-            <b class="dash-wt-n">${dashFmt(n)}</b>
-            <span class="dash-wt-bar"><i style="width:${pct.toFixed(1)}%"></i></span>
-        </div>`;
-    }).join('');
-    const cool = Number(w.cool_left) || 0;
-    // next_check 是「名单里最早一个到点时间」。已经过了就别再显示一个过去的时间点
-    // （13:05 写着「下次 12:25」会让人以为排期坏了）—— 那是「欠着没查」，直说待查。
-    const nc = Number(w.next_check) || 0;
-    const nextTxt = cool > 0
-        ? `冷却 ${Math.ceil(cool / 60)} 分钟`
-        : (!nc ? '暂无排期' : (nc <= Date.now() / 1000 + 60 ? '有到点的待查' : `下次 ${dashClock(nc)}`));
-    const noApi = Number(w.no_api) || 0;
-    return `<aside class="dash-watch">
-    <div class="dash-card dash-watch-card" onclick="openWatchView()" title="点这里进追更页">
-        <div class="dash-w-head">
+    const h = dashState.tierHist;
+    const tiers = (w && w.tiers) || {};
+    const sel = dashState.tierSel || 'boil';
+    const selName = (DASH_TIERS.find(([k]) => k === sel) || ['', '沸'])[1];
+    const selColor = DASH_TIER_COLOR[sel] || '#b3143c';
+
+    const head = w
+        ? `<div class="dash-wl-head">
             <span class="dash-bar-dot${w.running ? ' on' : ' off'}"></span>
             <b>${w.running ? '追更运行中' : '追更已停止'}</b>
+            <span class="dash-wl-meta">今日 <b>${dashFmt(w.req_today)}</b> 次 ·
+                在追 <b>${dashFmt(w.enabled)}</b>/${dashFmt(w.count)} 位</span>
+        </div>`
+        : `<div class="dash-wl-head"><span class="dash-bar-dot"></span><b>追更状态读取中…</b></div>`;
+
+    // 右列：六档恒显示（0 也列出来，一眼看全）；定档只在有值时出现，且不可点
+    const total = DASH_TIERS.reduce((s, [k]) => s + (Number(tiers[k]) || 0), 0) || 1;
+    const rows = DASH_TIERS
+        .filter(([k]) => (k === 'fixed' ? Number(tiers.fixed) > 0 : true))
+        .map(([k, t]) => {
+            const n = Number(tiers[k]) || 0;
+            const pct = Math.min(100, (n / total) * 100);
+            const on = k === sel;
+            const isFix = k === 'fixed';
+            const color = DASH_TIER_COLOR[k] || '#94a3b8';
+            return `<div class="dash-wl-tier${on ? ' on' : ''}${isFix ? ' fix' : ''}"
+                ${isFix ? 'title="手动定档，没有历史走势"'
+                    : `role="button" tabindex="0" onclick="dashPickTier('${k}')" title="点一下看这一档近几天的变化"`}>
+                <i class="dash-wl-dot" style="background:${color}"></i>
+                <span class="dash-wl-kind">${t}</span>
+                <b class="dash-wl-n">${dashFmt(n)}</b>
+                <span class="dash-wl-bar"><i style="width:${pct.toFixed(1)}%;background:${color}"></i></span>
+            </div>`;
+        }).join('');
+
+    return `<aside class="dash-card dash-wl" id="dashWLCard">
+        ${head}
+        <div class="dash-wl-body">
+            <div class="dash-wl-chart">
+                <div class="dash-wl-title"><span style="color:${selColor}">${selName}档</span>
+                    · 近 ${(h && h.span) || 14} 天</div>
+                ${dashTierLineSvg(h, sel, selColor)}
+                <p class="dash-wl-note" title="按作品发布时间推算的日粒度档位（当天 ≥2 条算沸）· 今天还没过完，最后一点是截至现在的累计">今天未过完，末点为当前累计</p>
+            </div>
+            <div class="dash-wl-tiers">${rows}</div>
         </div>
-        <div class="dash-w-kv">今日已查 <b>${dashFmt(w.req_today)}</b> 次</div>
-        <div class="dash-w-kv">在追 <b>${dashFmt(w.enabled)}</b> / ${dashFmt(w.count)} 位</div>
-        <div class="dash-w-kv">${escapeHtml(nextTxt)}</div>
-        ${noApi ? `<div class="dash-w-kv dash-w-warn" title="这些账号接口查不到，但本地有作品">连空 ${dashFmt(noApi)} 位</div>` : ''}
-        <div class="dash-w-tiers">${rows}</div>
-    </div>
     </aside>`;
 }
 
-// ===== 右侧：沸档作者近 14 天走势（2026-11-30；同日按用户要求从「下方通栏」改成横排小卡）=====
-// 口径见后端 _tier_history()：**某天发布 ≥2 条作品 = 那天算沸档附近**（日粒度近似）。
-// 最后一个点是今天、还没过完，数值天然偏低 —— 这段单独画虚线；口径说明挂在标题 title 上，
-// 卡片只有 290px 宽，常驻的长副标题会把图挤没，所以只留一行 11px 的短提示。
-function dashTierLineHtml() {
-    const h = dashState.tierHist;
-    const span = (h && h.span) || 14;
-    if (!h) {
-        return `<div class="dash-card dash-line-card">
-            <div class="dash-line-head"><h3 class="dash-line-title">沸档 · 近 ${span} 天</h3></div>
-            <div class="dash-line-empty">读取中…</div></div>`;
+// 选中档位的折线（同一张卡片内切换；颜色跟着档位走，和右边列表的小点一致）
+function dashTierLineSvg(h, key, color) {
+    if (!h || !h.series || !h.series[key]) {
+        return `<div class="dash-wl-empty">没有这一档的历史</div>`;
     }
     const rows = h.days || [];
-    const n = rows.length;
-    if (n < 2) {
-        return `<div class="dash-card dash-line-card">
-            <div class="dash-line-head"><h3 class="dash-line-title">沸档 · 近 ${span} 天</h3></div>
-            <div class="dash-line-empty">数据不足（至少两天）</div></div>`;
-    }
-    const cur = Number(rows[n - 1].n) || 0;
+    const vals = h.series[key] || [];
+    const n = Math.min(rows.length, vals.length);
+    if (n < 2) return `<div class="dash-wl-empty">数据不足（至少两天）</div>`;
     const W = 1000;
     const H = 190;
     const PADX = 4;
-    const PADY = 14;
+    const PADY = 16;
     const spanX = W - PADX * 2;
     const spanY = H - PADY * 2;
-    const max = Math.max(1, ...rows.map((r) => Number(r.n) || 0));
-    const pts = rows.map((r, i) => {
+    const max = Math.max(1, ...vals);
+    const pts = vals.slice(0, n).map((v, i) => {
         const x = PADX + (i * spanX) / (n - 1);
-        const y = PADY + spanY - ((Number(r.n) || 0) / max) * spanY;
+        const y = PADY + spanY - ((Number(v) || 0) / max) * spanY;
         return [x, y];
     });
     const toPt = (p) => p[0].toFixed(1) + ',' + p[1].toFixed(1);
     const line = pts.map(toPt).join(' ');
-    // 最后一段（今天）画虚线：今天还没过完，实线会让人误读成「突然凉了」
+    // 最后一段（今天）画虚线：今天还没过完，实线会被读成「突然掉下来」
     const solid = pts.slice(0, Math.max(1, n - 1)).map(toPt).join(' ');
     const tail = pts.slice(Math.max(0, n - 2)).map(toPt).join(' ');
     const area = 'M' + PADX + ',' + (H - PADY) + ' L' + line.replace(/ /g, ' L')
         + ' L' + (W - PADX) + ',' + (H - PADY) + ' Z';
     const labIdx = [0, Math.floor((n - 1) / 2), n - 1];
-    const labs = labIdx.map((i) => '<span>' + escapeHtml(String(rows[i].d).slice(5)) + '</span>').join('');
-    const tips = escapeHtml(h.approx || '每天发布 ≥2 条作品的作者数（日粒度近似）')
-        + ' · 今天还没过完，最后一点是截至现在的累计';
-    return `<div class="dash-card dash-line-card">
-        <div class="dash-line-head">
-            <h3 class="dash-line-title" title="${tips}">沸档 · 近 ${span} 天</h3>
-            <div class="dash-line-cur"><b>${dashFmt(cur)}</b><span>今天</span></div>
-        </div>
-        <div class="dash-line-plot">
-            <svg class="dash-line-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"
-                 aria-label="沸档作者数近 ${n} 天走势">
-                <path class="dash-line-area" d="${area}"></path>
-                <polyline class="dash-line-stroke" points="${solid}"
-                    vector-effect="non-scaling-stroke"></polyline>
-                <polyline class="dash-line-stroke dash-line-tail" points="${tail}"
-                    vector-effect="non-scaling-stroke"></polyline>
-            </svg>
-        </div>
-        <div class="dash-x">${labs}</div>
-        <p class="dash-line-note" title="${tips}">今天未过完，末点为当前累计</p>
-    </div>`;
+    const labs = labIdx.map((i) => '<span>' + escapeHtml(String(rows[i]).slice(5)) + '</span>').join('');
+    return `<div class="dash-wl-plot">
+        <svg class="dash-line-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"
+             aria-label="这一档作者数近 ${n} 天走势">
+            <path d="${area}" fill="${color}" opacity=".12"></path>
+            <polyline points="${solid}" fill="none" stroke="${color}" stroke-width="2"
+                vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"></polyline>
+            <polyline points="${tail}" fill="none" stroke="${color}" stroke-width="2"
+                stroke-dasharray="5 5" opacity=".7"
+                vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"></polyline>
+        </svg>
+    </div>
+    <div class="dash-x">${labs}</div>`;
+}
+
+// 点右边档位：只换这一张卡片，不动整页 —— 也避免整页重绘把入场动效再播一遍
+function dashPickTier(k) {
+    if (!k || dashState.tierSel === k) return;
+    dashState.tierSel = k;
+    const box = document.getElementById('dashWLCard');
+    if (box) box.outerHTML = dashWatchLineHtml();
 }
 
 // ===== 账号状态占比环形图（2026-11-29 用户要求：仪表盘右边一个圆圈样式的扇形图）=====

@@ -20,6 +20,7 @@ import functools
 import threading
 import time
 import datetime as _dt
+import bisect
 import glob
 import random
 import shutil
@@ -1616,13 +1617,14 @@ _TIER_HIST = {"key": None, "val": None}
 
 
 def _tier_history(days=14):
-    """「沸档作者」近 N 天的日序列（仪表盘折线图用）。
+    """六个追更档位的作者数近 N 天走势（2026-11-30 仪表盘「档位 + 折线」合体卡片用）。
 
-    口径（重要，必须和界面文案一致）：某位作者**在某自然日内入库的作品 ≥ 2 条**，
-    就算那天处在沸档附近。真 tier_of() 用的是 24h 滑动窗口 + cad24/cad3（要秒级
-    create_time），而 data.json 的 works 只有「年-月-日」，做不到小时级 → 退到
-    日粒度近似。好处是和左边「发布分布」柱状图同一份数据源：柱子高那天线条一般也高，
-    两张图可以互相解释；代价是跨零点的连发算不进同一天，所以文案写「近似」。
+    口径（改过一次，以此为准）：对每一天 D，取该作者在 D（含）之前**最近一次发布作品的
+    日期 d0**，按 gap = D - d0 落到档位：
+        gap=0 → 沸（但当天 ≥2 条才算，否则热）/ ≤3 天 热 / ≤7 温 / ≤30 凉 / ≤90 寒 / 更久或没发过 冻
+    边界和 tier_of() 一致，只是把「24h 滑动窗口 + cad24/cad3」退成「自然日」（data.json 的
+    works 只有日期、没有秒级 create_time）。所以文案必须写「按发布时间推算的日粒度」。
+    好处是六个档位都能回溯，不只是沸；和左边「发布分布」柱状图同一份数据源，能互相解释。
     """
     try:
         key = (os.path.getmtime(DATA_JSON), os.path.getsize(DATA_JSON), int(days))
@@ -1635,31 +1637,64 @@ def _tier_history(days=14):
     load_data()
     end = _dt.date.today()
     start = end - _dt.timedelta(days=days - 1)
-    lo, hi = start.isoformat(), end.isoformat()
-    # 只给区间内的日期计数：35 万条全量建字典没必要，内存和耗时都白花
+    day_objs = [start + _dt.timedelta(days=i) for i in range(days)]
+    day_strs = [d.isoformat() for d in day_objs]
+    lo, hi = day_strs[0], day_strs[-1]
+    keys = ("boil", "hot", "warm", "cool", "chill", "frozen")
+
+    # 一次遍历建两样东西：
+    #   by_author[uid] = 去重后的发布日期集合（只留 <= hi 的，更晚的与历史无关）
+    #   cnt[(uid, 日期)] = 区间内当天条数（判「沸」用）
+    by_author = {}
     cnt = {}
     for uid, a in (CACHE.get("accounts") or {}).items():
         if not isinstance(a, dict):
             continue
+        ds = by_author.get(uid)
+        if ds is None:
+            ds = by_author[uid] = set()
         for w in (a.get("works") or []):
             d = w.get("date") or ""
-            if len(d) == 10 and lo <= d <= hi:
+            if len(d) != 10 or d > hi:
+                continue
+            try:
+                ds.add(_dt.date.fromisoformat(d))
+            except ValueError:
+                continue
+            if d >= lo:
                 k = (uid, d)
                 cnt[k] = cnt.get(k, 0) + 1
-    per = {}
-    for (_uid, d), n in cnt.items():
-        if n >= 2:
-            per[d] = per.get(d, 0) + 1
-    out = []
-    for i in range(days):
-        d = (start + _dt.timedelta(days=i)).isoformat()
-        out.append({"d": d, "n": per.get(d, 0)})
+
+    per = {k: [0] * days for k in keys}
+    for uid, dset in by_author.items():
+        ds = sorted(dset)                      # 升序，下面用二分找「<= D 的最近一次」
+        for i, D in enumerate(day_objs):
+            j = bisect.bisect_right(ds, D) - 1
+            if j < 0:                          # D 之前一次都没发过 → 冻
+                per["frozen"][i] += 1
+                continue
+            gap = (D - ds[j]).days
+            if gap == 0:
+                tier = "boil" if cnt.get((uid, day_strs[i]), 0) >= 2 else "hot"
+            elif gap <= 3:
+                tier = "hot"
+            elif gap <= 7:
+                tier = "warm"
+            elif gap <= 30:
+                tier = "cool"
+            elif gap <= 90:
+                tier = "chill"
+            else:
+                tier = "frozen"
+            per[tier][i] += 1
+
     val = {
         "ok": True,
-        "days": out,
-        "today": hi,
+        "days": day_strs,
+        "series": per,
         "span": days,
-        "approx": "每天发布 ≥2 条作品的作者数（日粒度近似沸档）",
+        "today": hi,
+        "approx": "按作品发布时间推算的日粒度档位（当天 ≥2 条算沸）",
     }
     with _PUB_LOCK:
         _TIER_HIST["key"] = key

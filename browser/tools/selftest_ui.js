@@ -73,7 +73,7 @@ try {
         + ' watchBarHtml, WATCH_FREQS, ndMergeItem, afOptions, afVisible, afRowText,'
         + ' afPutParams, afSentence, watchFixOptions, watchFixVisible,'
         + ' filesState, renderFilesTabs, dashState, dashViewHtml, dashSeries, dashShiftDay,'
-        + ' dashStatusRingHtml, dashWatchCardHtml, dashTierLineHtml, dashClock,'
+        + ' dashStatusRingHtml, dashWatchLineHtml, dashTierLineSvg, dashPickTier, DASH_TIERS,'
         + ' wvState, wvCardHtml, wvRowHtml, wvListSig, WV_PAGE, wvAppendRows,'
         + ' cacheRowHtml, saveCacheCap, BATCH_TABS, BATCH_TAB_PANES, batchViewState,'
         + ' renderBatchViewTabs };';
@@ -717,68 +717,68 @@ chk('非 intro：指标直接写终值（不再从 0 滚）',
     (pn2.match(/class="dash-mv" data-v="\d+" data-fmt="num">0</g) || []).length === 0,
     (pn2.match(/class="dash-mv"[^>]*>([^<]*)</g) || []).join(' | '));
 
-console.log('\n[18] 仪表盘右侧追更方块 + 下方沸档折线（2026-11-30）');
-// 追更方块：状态点 / 今日已查 / 在追人数 / 七档竖向排列（每档带一条占比条）
+console.log('\n[18] 仪表盘追更卡片：左折线 + 右档位（2026-11-30）');
+// 新数据结构：days 是日期数组，series 是六档各自的每日人数（后端按发布时间推算）
 T.dashState.watch = {
     ok: true, running: true, count: 1400, enabled: 1390,
-    tiers: { boil: 188, hot: 517, warm: 274, cool: 320, chill: 85, frozen: 25, fixed: 18 },
-    req_today: 4092, next_check: 0, cool_left: 0, no_api: 3,
+    tiers: { boil: 190, hot: 517, warm: 271, cool: 321, chill: 85, frozen: 27, fixed: 18 },
+    req_today: 4244,
 };
-let wc = T.dashWatchCardHtml();
-chk('追更方块：运行中绿点 + 状态文案', /dash-bar-dot on/.test(wc) && /追更运行中/.test(wc), '');
-chk('追更方块：今日已查 + 在追人数',
-    /4,092/.test(wc) && /1,390/.test(wc) && /1,400/.test(wc), wc.slice(0, 200));
-chk('追更方块：档位竖向 7 行，每行带占比条',
-    (wc.match(/class="dash-wt"/g) || []).length === 7
-    && (wc.match(/dash-wt-bar/g) || []).length === 7,
-    (wc.match(/class="dash-wt"/g) || []).length);
-chk('追更方块：没有排期时写「暂无排期」', /暂无排期/.test(wc), '');
-// 已过点的 next_check 不能显示成一个过去的时间点（用户会以为排期坏了）
-T.dashState.watch.next_check = Math.floor(Date.now() / 1000) - 600;
-chk('追更方块：时间已过 → 写「有到点的待查」', /有到点的待查/.test(T.dashWatchCardHtml()), '');
-T.dashState.watch.cool_left = 900;
-chk('追更方块：冷却中优先显示冷却分钟', /冷却 15 分钟/.test(T.dashWatchCardHtml()), '');
-T.dashState.watch.cool_left = 0;
-T.dashState.watch.running = false;
-chk('追更方块：停止时红点 + 停止文案',
-    /dash-bar-dot off/.test(T.dashWatchCardHtml()) && /追更已停止/.test(T.dashWatchCardHtml()), '');
-T.dashState.watch = null;
-chk('追更方块：数据没到 → 读取中，不报错', /读取中/.test(T.dashWatchCardHtml()), '');
-
-// 沸档折线：14 个点、底部三个日期、区间数字、口径写明「今天没过完」
-const days14 = [];
+const hist = {
+    ok: true, span: 14, today: '2026-11-30',
+    days: [], series: { boil: [], hot: [], warm: [], cool: [], chill: [], frozen: [] },
+};
 for (let i = 0; i < 14; i += 1) {
-    days14.push({ d: '2026-11-' + String(17 + i).padStart(2, '0'), n: 60 + (i % 5) * 4 });
+    hist.days.push('2026-11-' + String(17 + i).padStart(2, '0'));
+    hist.series.boil.push(70 + (i % 5) * 3);
+    hist.series.hot.push(800 + i);
+    hist.series.warm.push(160 + i);
+    hist.series.cool.push(780 - i);
+    hist.series.chill.push(230 + i * 2);
+    hist.series.frozen.push(570 + i);
 }
-T.dashState.tierHist = {
-    ok: true, days: days14, today: '2026-11-30', span: 14,
-    approx: '每天发布 ≥2 条作品的作者数（日粒度近似）',
-};
-const lh = T.dashTierLineHtml();
-chk('折线：标题写「沸档 · 近 14 天」', /沸档 · 近 14 天/.test(lh), '');
-chk('折线：画出折线与面积', /polyline/.test(lh) && /dash-line-area/.test(lh) && /dash-line-stroke/.test(lh), '');
-chk('折线：底部三个日期（起 / 中 / 尾）',
-    (lh.match(/dash-x[\s\S]*?<\/div>/)[0].match(/<span/g) || []).length === 3, '');
-// 最后一点（今天）是 60 + (13%5)*4 = 72
-chk('折线：右上角写今天的数字', /class="dash-line-cur"><b>72<\/b>/.test(lh), '');
-chk('折线：写明「今天未过完，末点为当前累计」', /今天未过完，末点为当前累计/.test(lh), '');
-chk('折线：最后一段单独画虚线（今天没过完）', /dash-line-tail/.test(lh), '');
-chk('折线：没有 undefined / NaN', !/undefined|NaN/.test(lh), '');
+T.dashState.tierHist = hist;
+T.dashState.tierSel = 'boil';
+let wl = T.dashWatchLineHtml();
+chk('追更卡片：运行中绿点 + 今日次数 + 在追人数',
+    /dash-bar-dot on/.test(wl) && /4,244/.test(wl) && /1,390/.test(wl), '');
+chk('追更卡片：右侧竖排七行（六档 + 定档），每行带数字和占比条',
+    (wl.match(/class="dash-wl-tier[ "]/g) || []).length === 7
+    && (wl.match(/class="dash-wl-bar"/g) || []).length === 7,
+    (wl.match(/class="dash-wl-tier[ "]/g) || []).length);
+chk('追更卡片：默认选中沸档，标题写「沸档 · 近 14 天」',
+    /class="dash-wl-tier on"/.test(wl) && /沸档<\/span>\s*· 近 14 天/.test(wl), '');
+chk('追更卡片：折线两段（今天是虚线）',
+    (wl.match(/<polyline/g) || []).length === 2, (wl.match(/<polyline/g) || []).length);
+// 切到「冻」：标题、选中态、折线颜色都要跟着变
+T.dashState.tierSel = 'frozen';
+wl = T.dashWatchLineHtml();
+chk('切换档位：标题变成「冻档」', /冻档<\/span>\s*· 近 14 天/.test(wl), '');
+chk('切换档位：选中态只有一个', (wl.match(/dash-wl-tier on/g) || []).length === 1, '');
+chk('切换档位：折线换成冻档的颜色', /stroke="#8090a8"/.test(wl), '');
+T.dashState.tierSel = 'boil';
+// 六个追更档都能点；定档是手动设的固定间隔、没有历史，只显示不可点
+chk('六个追更档都带 dashPickTier',
+    ['boil', 'hot', 'warm', 'cool', 'chill', 'frozen']
+        .every((k) => wl.indexOf(`dashPickTier('${k}')`) >= 0), '');
+chk('定档不可点（没有 dashPickTier(fixed)）', wl.indexOf("dashPickTier('fixed')") < 0, '');
+// 降级：没有历史数据时折线区给文案，不崩
 T.dashState.tierHist = null;
-chk('折线：没数据 → 读取中', /读取中/.test(T.dashTierLineHtml()), '');
+chk('没有历史数据 → 折线区写「没有这一档的历史」', /没有这一档的历史/.test(T.dashWatchLineHtml()), '');
+T.dashState.tierHist = hist;
+chk('追更卡片：没有 undefined / NaN', !/undefined|NaN/.test(T.dashWatchLineHtml()), '');
 
-// 整体布局：左上「柱状图 + 环形图」、右侧追更方块、下方折线；维护中心已彻底移除
-T.dashState.tierHist = { ok: true, days: days14, today: '2026-11-30', span: 14 };
-T.dashState.watch = {
-    ok: true, running: true, count: 10, enabled: 10, tiers: { boil: 3 },
-    req_today: 1, next_check: 0, cool_left: 0, no_api: 0,
-};
+// 整体布局：三列（柱状图 / 环形图 / 追更卡），维护中心已移除
+T.dashState.tierSel = 'boil';
 T.dashState.range = 30;
 const full = T.dashViewHtml();
-chk('布局：四块直接并排（柱 / 环 / 追更 / 折线），没有中间嵌套层',
+chk('布局：三列并排（柱 / 环 / 追更卡），没有中间嵌套层',
     /class="dash-main"/.test(full) && /class="dash-side"/.test(full)
-    && /class="dash-watch"/.test(full) && /dash-line-card/.test(full)
+    && /id="dashWLCard"/.test(full)
     && full.indexOf('dash-left') < 0 && full.indexOf('dash-row') < 0, '');
+chk('布局：追更和折线在同一张卡片里（只有一个 dash-wl，没有单独的折线卡）',
+    (full.match(/id="dashWLCard"/g) || []).length === 1
+    && full.indexOf('dash-line-card') < 0, '');
 chk('布局：维护中心已彻底移除',
     full.indexOf('维护中心') < 0 && full.indexOf('dash-maint') < 0, '');
 

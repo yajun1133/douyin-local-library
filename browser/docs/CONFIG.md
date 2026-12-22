@@ -292,9 +292,18 @@ curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/files/publish_stats"
 ::     next_check 是**最早一个到点时间**，已过也表示「欠着没查」，前端显示成「有到点的待查」。
 curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/watch/summary"
 
-:: 8d) 数据体检（2026-11-30 扩字段）：2026-11-30 起多回 total_authors / no_sec /
-::     no_cover / no_status 四项（按 data.json 的账号算，不是标注表），仪表盘「维护中心」用。
+:: 8d) 数据体检（2026-11-30 扩字段）：多回 total_authors / no_sec / no_cover /
+::     no_status 四项（按 data.json 的账号算，不是标注表）。仪表盘已不再展示，
+::     字段保留（成本为零，设置页以后可能用）。
 curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/data_health"
+
+:: 8e) 沸档作者近 N 天走势（2026-11-30 加，仪表盘下方折线图）。
+::     口径：某天发布 ≥2 条作品的作者数（**日粒度近似**沸档；真 tier_of 要秒级
+::     create_time，data.json 只有日期）。days 夹在 3~90，默认 14。
+::     冷启约 0.5s（遍历 35 万作品），之后按 data.json mtime+size 缓存，命中约 1ms。
+::     注意最后一点是「今天」，还没过完，数值天然偏低。
+::     返回 {ok, days:[{d,n}], today, span, approx}
+curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/watch/tier_history?days=14"
 
 :: 9) 插件服务：按 sec_uid 查本地有没有
 curl --noproxy 127.0.0.1 "http://127.0.0.1:8790/lookup?sec_uid=MS4wLjABAAAA..."

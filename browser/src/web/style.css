@@ -4308,7 +4308,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c218';
+    content: 'v20261115c220';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -7918,7 +7918,7 @@ details > summary:focus-visible {
 /* ===== 仪表盘（2026-11-28）：视觉照用户给的参考图 ——
    白卡片 / 大标题 / 灰副标题 / 一条浅分隔线 / 无纵轴刻度无网格线 / 底部只三个日期。
    柱子用橙红直角，间距 5px；不设圆角是因为参考图是齐边柱。 */
-.dash-body { max-width: 980px; }
+.dash-body { max-width: 1180px; }
 .dash-card {
     background: var(--panel);
     border: 1px solid var(--border);
@@ -8068,13 +8068,22 @@ details > summary:focus-visible {
    只对「资料获取」页签有意义，切走会收起）。 */
 .fav-spacer { margin-left: auto; }
 
-/* ===== 2026-11-29 仪表盘：左边发布分布，右边账号状态环形图 =====
-   用户要求「仪表盘右边加一个圆圈样式的扇形图，里面是各种账号状态作者的占比」。
-   环形图用 SVG 圆环（stroke-dasharray 切段），不放 <canvas> —— 这个项目没有构建链，
-   SVG 是纯字符串、缩放不失真、hover 用原生 <title>，和发布分布那张图的思路一致。 */
-.dash-layout {
+/* ===== 仪表盘布局（2026-11-30 三块改版）=====
+   用户要求：左上保留柱状图 + 扇形图，追更方块放扇形图右边、档位竖向排列，沸档折线放下方。
+   所以是两级 grid：
+     .dash-grid  左列（占满）| 右列 300px（追更方块）
+     .dash-row   左列里再分：柱状图 1.6fr | 环形图 1fr
+   原来 2026-11-29 的 .dash-layout 两栏已废弃（HTML 里不再有该类）。 */
+.dash-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1.7fr) minmax(290px, 1fr);
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 18px;
+    align-items: start;
+}
+.dash-left { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.dash-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(250px, 1fr);
     gap: 18px;
     align-items: stretch;
 }
@@ -8125,9 +8134,14 @@ details > summary:focus-visible {
     margin-top: 14px; font-size: 12px; line-height: 1.7; color: var(--text-muted);
 }
 
-/* 窄屏：右边的环形图掉到下面去，别把左边那张图挤成一条 */
-@media (max-width: 980px) {
-    .dash-layout { grid-template-columns: minmax(0, 1fr); }
+/* 窄屏：先把右侧追更方块掉到最下方，再窄就把柱状图和环形图也竖起来 */
+@media (max-width: 1180px) {
+    .dash-grid { grid-template-columns: minmax(0, 1fr); }
+    .dash-watch { order: 3; }
+    .dash-watch-card { height: auto; }
+}
+@media (max-width: 860px) {
+    .dash-row { grid-template-columns: minmax(0, 1fr); }
     .dash-ring-card { height: auto; }
 }
 
@@ -8163,56 +8177,62 @@ details > summary:focus-visible {
     .dash-ring .dash-ring-seg { transition: opacity .12s; }
 }
 
-/* ===== 2026-11-30 仪表盘：追更体检条 + 维护中心 =====
-   体检条是一张「横着的卡片」，所以直接挂 .dash-card（能跟着入场动效一起上浮），
-   再用 .dash-bar 覆盖 padding 把它压扁。写在文件末尾才盖得住前面的 .dash-card。
-   档位胶囊没有新色值：直接复用追更页的 .wv-tag.boil… 一套，两处必须一致。 */
-.dash-bar {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
-    padding: 12px 18px;
-    font-size: 12.5px; color: var(--text-muted);
+/* ===== 2026-11-30 仪表盘：右侧追更方块 + 下方沸档折线 =====
+   用户要求：追更「运行中」放扇形图右边、做成方块，所有档位竖向排列；沸档作者近几天
+   的变化做成线性图。维护中心（重复副本 / 回收站 / 缓存 / 账号缺口）已按用户要求移除，
+   它的样式和接口一并删掉，别留在文件里。
+   档位标签没有新色值：复用追更页 .wv-tag.boil… 那一套，两处必须一致。 */
+.dash-watch { min-width: 0; }
+.dash-watch-card {
+    display: flex; flex-direction: column;
+    padding: 18px 20px 20px;
     cursor: pointer;
     transition: border-color .15s, box-shadow .15s;
 }
-.dash-bar + .dash-layout { margin-top: 18px; }
-.dash-bar:hover { border-color: #ffd7c4; box-shadow: 0 2px 10px rgba(232, 85, 31, .07); }
+.dash-watch-card:hover { border-color: #ffd7c4; box-shadow: 0 2px 10px rgba(232, 85, 31, .07); }
+.dash-w-head {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13.5px; font-weight: 650; color: var(--text);
+}
 .dash-bar-dot { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; flex: none; }
 .dash-bar-dot.on { background: #16a34a; box-shadow: 0 0 0 3px rgba(22, 163, 74, .16); }
 .dash-bar-dot.off { background: #dc2626; box-shadow: 0 0 0 3px rgba(220, 38, 38, .14); }
-.dash-bar-t { font-size: 13px; font-weight: 650; color: var(--text); }
-.dash-bar-kv b { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
-.dash-bar-warn {
-    padding: 1px 7px; border-radius: 5px;
-    background: #fff1e6; color: #b3500f; font-weight: 500;
+.dash-w-kv { margin-top: 7px; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+.dash-w-kv b { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
+.dash-w-warn { color: #b3500f; }
+.dash-w-tiers {
+    display: flex; flex-direction: column; gap: 8px;
+    margin-top: 14px; padding-top: 13px;
+    border-top: 1px solid var(--border);
 }
-.dash-bar-tiers { display: flex; flex-wrap: wrap; gap: 5px; margin-left: auto; }
+.dash-wt {
+    display: grid; grid-template-columns: auto 46px minmax(0, 1fr);
+    align-items: center; gap: 8px;
+}
+.dash-wt-n {
+    font-size: 12.5px; font-weight: 650; color: var(--text);
+    font-variant-numeric: tabular-nums; text-align: right;
+}
+.dash-wt-bar { height: 6px; border-radius: 3px; background: #f1f5f9; overflow: hidden; }
+.dash-wt-bar i { display: block; height: 100%; border-radius: 3px; background: rgba(232, 85, 31, .55); }
 
-.dash-maint { margin-top: 18px; }
-.dash-maint-grid {
-    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 14px; margin-top: 16px;
-}
-.dash-mb {
-    display: flex; flex-direction: column; gap: 3px;
-    padding: 12px 14px;
-    border: 1px solid var(--border); border-radius: 10px;
-    background: var(--bg);
-    cursor: pointer;
-    transition: border-color .15s, transform .15s;
-}
-.dash-mb:hover { border-color: #ffd7c4; transform: translateY(-1px); }
-.dash-mb-static { cursor: default; }
-.dash-mb-static:hover { border-color: var(--border); transform: none; }
-.dash-mb-k { font-size: 11.5px; color: var(--text-muted); }
-.dash-mb-v {
-    font-size: 20px; font-weight: 700; color: var(--text);
+.dash-line-top { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 4px; }
+.dash-line-top b {
+    font-size: 24px; font-weight: 750; color: var(--text);
     font-variant-numeric: tabular-nums; letter-spacing: -.02em;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.dash-mb-s { font-size: 11.5px; color: var(--text-muted); }
-.dash-mb-s b { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
-
-@media (max-width: 860px) {
-    .dash-maint-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .dash-bar-tiers { margin-left: 0; }
+.dash-line-top span { font-size: 12px; color: var(--text-muted); }
+.dash-line-range {
+    margin-left: auto; font-style: normal;
+    font-size: 11.5px; color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
 }
+.dash-line-plot { height: 170px; }
+.dash-line-svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.dash-line-stroke {
+    fill: none; stroke: #e8551f; stroke-width: 2;
+    stroke-linejoin: round; stroke-linecap: round;
+}
+.dash-line-area { fill: rgba(232, 85, 31, .12); }
+/* 折线最后一段（今天）用虚线：今天没过完，数值天然偏低，实线容易被读成「突然凉了」 */
+.dash-line-tail { stroke-dasharray: 5 5; opacity: .75; }

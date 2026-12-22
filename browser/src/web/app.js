@@ -10701,11 +10701,11 @@ const DASH_RANGES = [
 // 仪表盘自己的状态：和 filesState 独立（文件管理页不再管图表）
 // played：入场动效只播一次的记号。每次 openDashboardView 重置，切换区间（setDashRange）
 // 重绘时不重播 —— 否则点「近90天」数字又要从 0 滚一遍，看着像加载失败。
-// 2026-11-30 加「追更体检条 + 维护中心」：overview/recycle/cache/watch 四路数据各自独立，
-// 任何一路拉失败只让对应格子显示「—」，不影响发布分布和状态环。
+// 2026-11-30 改版：右侧追更方块（watch）+ 下方沸档折线（tierHist）。维护中心已按用户要求删掉，
+// overview/recycle/cache 三路不再拉。
 let dashState = {
     data: null, err: '', range: 30, rows: [], health: null, played: false,
-    overview: null, recycle: null, cache: null, watch: null,
+    watch: null, tierHist: null,
 };
 
 // 卡片上浮用的临时 class 的清除定时器。存成模块级是为了「页面默认打开仪表盘」
@@ -10758,18 +10758,14 @@ async function refreshDashboard() {
     if (!dashState.data) body.innerHTML = dashViewHtml();
     // 2026-11-29：右边那块「账号状态占比」的数据在 /api/data_health（用户标注的 statuses），
     // 和发布分布不是一个接口，并行拉，别让两块互相等。
-    // 2026-11-30：再加四路（维护中心 + 追更体检）。追更那路走 /api/watch/summary 而不是
-    // /status —— 后者带 1391 行作者明细、近 1 MB，仪表盘只要十来个聚合数字。
-    // 六路全部并行；任何一路失败只置 null，对应格子显示「—」，不拖累其它块。
-    const [pub, health, ov, rc, cache, ws] = await Promise.all([
+    // 2026-11-30：右侧追更方块走 /api/watch/summary（轻量聚合，不是 /status 那 947KB 明细）；
+    // 下方折线走 /api/watch/tier_history（沸档日序列）。四路并行，任一路失败只置 null，
+    // 对应卡片显示「读取中…」，不拖累别的块。
+    const [pub, health, ws, th] = await Promise.all([
         fetch('/api/files/publish_stats').then((r) => r.json()).catch(() => null),
         fetch('/api/data_health').then((r) => r.json()).catch(() => null),
-        fetch('/api/files/overview').then((r) => r.json()).catch(() => null),
-        fetch('/api/recycle/list', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-        }).then((r) => r.json()).catch(() => null),
-        fetch('/api/cache_info').then((r) => r.json()).catch(() => null),
         fetch('/api/watch/summary').then((r) => r.json()).catch(() => null),
+        fetch('/api/watch/tier_history?days=14').then((r) => r.json()).catch(() => null),
     ]);
     if (pub && pub.ok) {
         dashState.data = pub;
@@ -10779,10 +10775,8 @@ async function refreshDashboard() {
         dashState.err = (pub && pub.error) || '接口没返回数据';
     }
     dashState.health = (health && health.ok) ? health : null;
-    dashState.overview = (ov && ov.ok) ? ov : null;
-    dashState.recycle = (rc && rc.ok) ? rc : null;
-    dashState.cache = (cache && cache.ok) ? cache : null;
     dashState.watch = (ws && ws.ok) ? ws : null;
+    dashState.tierHist = (th && th.ok) ? th : null;
     renderDashboard();
 }
 
@@ -10886,12 +10880,13 @@ function setDashRange(k) {
 function dashViewHtml(intro) {
     const st = dashState;
     if (!st.data) {
-        return `${dashWatchBarHtml()}<div class="dash-layout"><div class="dash-main"><div class="dash-card">
+        return `<div class="dash-grid"><div class="dash-left"><div class="dash-row"><div class="dash-main"><div class="dash-card">
             <div class="dash-head"><div class="dash-head-text">
                 <h3 class="dash-title">作品发布分布</h3>
                 <p class="dash-sub">${st.err ? '读取失败：' + escapeHtml(st.err) + '（点右上角刷新重试）' : '读取中…'}</p>
             </div></div></div></div>
-            <aside class="dash-side">${dashStatusRingHtml()}</aside></div>${dashMaintHtml()}`;
+            <aside class="dash-side">${dashStatusRingHtml()}</aside></div>
+            ${dashTierLineHtml()}</div>${dashWatchCardHtml()}</div>`;
     }
     const p = st.data;
     const rows = dashSeries();
@@ -10931,7 +10926,9 @@ function dashViewHtml(intro) {
     const ranges = DASH_RANGES.map(([k, t]) => `<button class="dash-range${Number(st.range) === k ? ' active' : ''}"
         onclick="setDashRange(${k})">${t}</button>`).join('');
 
-    return `${dashWatchBarHtml()}<div class="dash-layout">
+    return `<div class="dash-grid">
+    <div class="dash-left">
+    <div class="dash-row">
     <div class="dash-main">
     <div class="dash-card">
         <div class="dash-head">
@@ -10959,7 +10956,11 @@ function dashViewHtml(intro) {
         最近几根的高度就是追更当天的收获。鼠标放到柱子上看体积。</p>
     </div>
     <aside class="dash-side">${dashStatusRingHtml(intro)}</aside>
-    </div>${dashMaintHtml()}`;
+    </div>
+    ${dashTierLineHtml()}
+    </div>
+    ${dashWatchCardHtml()}
+    </div>`;
 }
 
 // ===== 追更体检条（2026-11-30）=====
@@ -10979,96 +10980,108 @@ function dashClock(ts) {
         ? hm : (dashPad2(d.getMonth() + 1) + '-' + dashPad2(d.getDate()) + ' ' + hm);
 }
 
-function dashWatchBarHtml() {
+// ===== 右侧：追更状态方块（2026-11-30 用户要求「追更运行中放扇形图右边，做成方块，
+// 所有档位竖向排列」）=====
+// 数据来自 /api/watch/summary（轻量聚合），不拉 /api/watch/status 那一兆的明细。
+// 档位标签直接复用追更页的 .wv-tag.boil… 那套 —— 颜色和文字必须两处一致。
+function dashWatchCardHtml() {
     const w = dashState.watch;
     if (!w) {
-        return `<div class="dash-card dash-bar"><span class="dash-bar-dot"></span>
-            <b class="dash-bar-t">追更状态读取中…</b></div>`;
+        return `<aside class="dash-watch"><div class="dash-card dash-watch-card">
+            <div class="dash-w-head"><span class="dash-bar-dot"></span><b>追更状态读取中…</b></div>
+        </div></aside>`;
     }
     const tiers = w.tiers || {};
-    const chips = DASH_TIERS.filter(([k]) => tiers[k]).map(([k, t]) =>
-        `<span class="wv-tag ${k === 'fixed' ? 'fix' : k}"><i class="wv-dot"></i>${t} ${dashFmt(tiers[k])}</span>`
-    ).join('');
+    const total = DASH_TIERS.reduce((s, [k]) => s + (Number(tiers[k]) || 0), 0) || 1;
+    // 竖向排列：档位标签 / 人数 / 占比条。有人的档才画；fixed = 手动定档，不是追更档位
+    const rows = DASH_TIERS.filter(([k]) => tiers[k]).map(([k, t]) => {
+        const n = Number(tiers[k]) || 0;
+        const pct = n / total * 100;
+        return `<div class="dash-wt" title="${t} ${dashFmt(n)} 位 · 占 ${pct.toFixed(1)}%">
+            <span class="wv-tag ${k === 'fixed' ? 'fix' : k}"><i class="wv-dot"></i>${t}</span>
+            <b class="dash-wt-n">${dashFmt(n)}</b>
+            <span class="dash-wt-bar"><i style="width:${pct.toFixed(1)}%"></i></span>
+        </div>`;
+    }).join('');
     const cool = Number(w.cool_left) || 0;
     // next_check 是「名单里最早一个到点时间」。已经过了就别再显示一个过去的时间点
-    // （用户看到「下次 12:25」而当时 13:05 会以为排期坏了）—— 那是「欠着没查」，直说待查。
+    // （13:05 写着「下次 12:25」会让人以为排期坏了）—— 那是「欠着没查」，直说待查。
     const nc = Number(w.next_check) || 0;
     const nextTxt = cool > 0
         ? `冷却 ${Math.ceil(cool / 60)} 分钟`
         : (!nc ? '暂无排期' : (nc <= Date.now() / 1000 + 60 ? '有到点的待查' : `下次 ${dashClock(nc)}`));
     const noApi = Number(w.no_api) || 0;
-    return `<div class="dash-card dash-bar" onclick="openWatchView()" title="点这里进追更页">
-        <span class="dash-bar-dot${w.running ? ' on' : ' off'}"></span>
-        <b class="dash-bar-t">${w.running ? '追更运行中' : '追更已停止'}</b>
-        <span class="dash-bar-kv">今日已查 <b>${dashFmt(w.req_today)}</b> 次</span>
-        <span class="dash-bar-kv">${escapeHtml(nextTxt)}</span>
-        <span class="dash-bar-kv">在追 <b>${dashFmt(w.enabled)}</b> / ${dashFmt(w.count)} 位</span>
-        ${noApi ? `<span class="dash-bar-warn">连空 ${dashFmt(noApi)} 位</span>` : ''}
-        <span class="dash-bar-tiers">${chips}</span>
-    </div>`;
-}
-
-// ===== 维护中心（2026-11-30）=====
-// 三块能省下的磁盘（重复副本 / 回收站 / 缩略图+转码缓存）+ 库本身的账号缺口。
-// 数字全部来自现成接口，这里只做展示与跳转，不复算任何口径：
-//   重复副本 = /api/files/overview 的 dup.total_bytes（隔离区）
-//   回收站   = /api/recycle/list 的 total_size（POST，和文件管理页同一个调用）
-//   缓存     = /api/cache_info 的 total_bytes（封面不算，那是数据不是缓存）
-//   账号缺口 = /api/data_health 的 no_sec / no_cover / no_status（按 data.json 算）
-function dashMaintHtml() {
-    const ov = dashState.overview;
-    const rc = dashState.recycle;
-    const ca = dashState.cache;
-    const h = dashState.health;
-    const nv = (v, f) => (v === null || v === undefined ? '—' : f(v));
-
-    const dup = (ov && ov.dup) || null;
-    const recB = rc ? (Number(rc.total_size) || 0) : null;
-    const recF = rc ? (rc.batches || []).reduce((s, b) => s + (Number(b.files) || 0), 0) : null;
-    const caB = ca ? (Number(ca.total_bytes) || 0) : null;
-    const caCap = (ca && ca.thumb && ca.trans)
-        ? (Number(ca.thumb.max_mb) + Number(ca.trans.max_mb)) * 1048576 : 0;
-    const canFree = ((dup && dup.total_bytes) || 0) + (recB || 0) + (caB || 0);
-
-    return `<div class="dash-card dash-maint">
-        <div class="dash-head"><div class="dash-head-text">
-            <h3 class="dash-title">维护中心</h3>
-            <p class="dash-sub">合计可回收 ≈ <b>${canFree ? fmtBytes(canFree) : '—'}</b>
-                · 重复副本和回收站点了直接进文件管理，缓存点了进设置</p>
-        </div></div>
-        <div class="dash-maint-grid">
-            <div class="dash-mb" role="button" tabindex="0" onclick="dashOpenFiles('dup')"
-                 title="进文件管理 → 重复作品清理">
-                <span class="dash-mb-k">重复副本</span>
-                <span class="dash-mb-v">${nv(dup && dup.total_bytes, fmtBytes)}</span>
-                <span class="dash-mb-s">${nv(dup && dup.total_files, dashFmt)} 个文件 · 隔离区</span>
-            </div>
-            <div class="dash-mb" role="button" tabindex="0" onclick="dashOpenFiles('recycle')"
-                 title="进文件管理 → 回收站">
-                <span class="dash-mb-k">回收站</span>
-                <span class="dash-mb-v">${nv(recB, fmtBytes)}</span>
-                <span class="dash-mb-s">${nv(recF, dashFmt)} 个文件 · 可彻底删除</span>
-            </div>
-            <div class="dash-mb" role="button" tabindex="0" onclick="openSettingsView()"
-                 title="进设置 → 缓存管理">
-                <span class="dash-mb-k">缩略图 + 转码缓存</span>
-                <span class="dash-mb-v">${nv(caB, fmtBytes)}</span>
-                <span class="dash-mb-s">上限 ${caCap ? fmtBytes(caCap) : '—'} · 可随时清</span>
-            </div>
-            <div class="dash-mb dash-mb-static" title="在作者列表「筛选」里按 SEC_UID / 封面查">
-                <span class="dash-mb-k">账号缺口</span>
-                <span class="dash-mb-s">缺 SEC_UID <b>${h ? dashFmt(h.no_sec) : '—'}</b> 位</span>
-                <span class="dash-mb-s">无封面 <b>${h ? dashFmt(h.no_cover) : '—'}</b> 位</span>
-                <span class="dash-mb-s">未标状态 <b>${h ? dashFmt(h.no_status) : '—'}</b> 位</span>
-            </div>
+    return `<aside class="dash-watch">
+    <div class="dash-card dash-watch-card" onclick="openWatchView()" title="点这里进追更页">
+        <div class="dash-w-head">
+            <span class="dash-bar-dot${w.running ? ' on' : ' off'}"></span>
+            <b>${w.running ? '追更运行中' : '追更已停止'}</b>
         </div>
-    </div>`;
+        <div class="dash-w-kv">今日已查 <b>${dashFmt(w.req_today)}</b> 次</div>
+        <div class="dash-w-kv">在追 <b>${dashFmt(w.enabled)}</b> / ${dashFmt(w.count)} 位</div>
+        <div class="dash-w-kv">${escapeHtml(nextTxt)}</div>
+        ${noApi ? `<div class="dash-w-kv dash-w-warn">连空 ${dashFmt(noApi)} 位 · 接口查不到但本地有作品</div>` : ''}
+        <div class="dash-w-tiers">${rows}</div>
+    </div>
+    </aside>`;
 }
 
-// 从维护中心跳文件管理：先定页签再进视图，openFilesView 会按 filesState.tab 渲染
-function dashOpenFiles(k) {
-    filesState.tab = k;
-    openFilesView();
+// ===== 下方：沸档作者近 14 天走势（2026-11-30 用户要求）=====
+// 口径见后端 _tier_history()：**某天发布 ≥2 条作品 = 那天算沸档附近**（日粒度近似）。
+// 最后一个点是今天、还没过完，数值天然偏低 —— 副标题必须写出来，否则用户会以为
+// 「今天怎么突然掉到 7 个」。
+function dashTierLineHtml() {
+    const h = dashState.tierHist;
+    const head = (sub) => `<div class="dash-head"><div class="dash-head-text">
+        <h3 class="dash-title">沸档作者${h && h.span ? ' · 近 ' + h.span + ' 天' : ''}</h3>
+        <p class="dash-sub">${sub}</p></div></div>`;
+    if (!h) return `<div class="dash-card dash-line-card">${head('读取中…')}</div>`;
+    const rows = h.days || [];
+    const n = rows.length;
+    if (n < 2) return `<div class="dash-card dash-line-card">${head('数据不足（至少需要两天）')}</div>`;
+    const cur = Number(rows[n - 1].n) || 0;
+    const vals = rows.map((r) => Number(r.n) || 0);
+    const max = Math.max(1, ...vals);
+    const min = Math.min(...vals);
+    const W = 1000;
+    const H = 190;
+    const PADX = 4;
+    const PADY = 14;
+    const spanX = W - PADX * 2;
+    const spanY = H - PADY * 2;
+    const pts = rows.map((r, i) => {
+        const x = PADX + (i * spanX) / (n - 1);
+        const y = PADY + spanY - ((Number(r.n) || 0) / max) * spanY;
+        return [x, y];
+    });
+    const line = pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+    // 最后一段（今天）画成虚线：今天还没过完，数值天然偏低，实线会让人误读成「突然凉了」
+    const solid = pts.slice(0, Math.max(1, n - 1)).map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+    const tail = pts.slice(Math.max(0, n - 2)).map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+    const area = 'M' + PADX + ',' + (H - PADY)
+        + ' L' + line.replace(/ /g, ' L')
+        + ' L' + (W - PADX) + ',' + (H - PADY) + ' Z';
+    const labIdx = [0, Math.floor((n - 1) / 2), n - 1];
+    const labs = labIdx.map((i) => '<span>' + escapeHtml(String(rows[i].d).slice(5)) + '</span>').join('');
+    return `<div class="dash-card dash-line-card">
+        ${head(escapeHtml(h.approx || '每天发布 ≥2 条作品的作者数（日粒度近似）')
+            + ' · 今天还没过完，最后一点是截至现在的累计')}
+        <div class="dash-line-top">
+            <b>${dashFmt(cur)}</b><span>位今天在沸档</span>
+            <em class="dash-line-range">区间 ${dashFmt(min)} ~ ${dashFmt(max)}</em>
+        </div>
+        <div class="dash-line-plot">
+            <svg class="dash-line-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"
+                 aria-label="沸档作者数近 ${n} 天走势">
+                <path class="dash-line-area" d="${area}"></path>
+                <polyline class="dash-line-stroke" points="${solid}"
+                    vector-effect="non-scaling-stroke"></polyline>
+                <polyline class="dash-line-stroke dash-line-tail" points="${tail}"
+                    vector-effect="non-scaling-stroke"></polyline>
+            </svg>
+        </div>
+        <div class="dash-x">${labs}</div>
+    </div>`;
 }
 
 // ===== 账号状态占比环形图（2026-11-29 用户要求：仪表盘右边一个圆圈样式的扇形图）=====

@@ -19,6 +19,7 @@ import subprocess
 import functools
 import threading
 import time
+import datetime as _dt
 import glob
 import random
 import shutil
@@ -1606,6 +1607,63 @@ def _files_publish_stats():
     with _PUB_LOCK:
         _PUB_STATS["key"] = key
         _PUB_STATS["val"] = val
+    return val
+
+
+# 沸档折线图的缓存（2026-11-30）。和发布统计各用一份缓存：两者的 key 都是
+# data.json 的 mtime+size，但计算结果不同，别混在一起互相失效。
+_TIER_HIST = {"key": None, "val": None}
+
+
+def _tier_history(days=14):
+    """「沸档作者」近 N 天的日序列（仪表盘折线图用）。
+
+    口径（重要，必须和界面文案一致）：某位作者**在某自然日内入库的作品 ≥ 2 条**，
+    就算那天处在沸档附近。真 tier_of() 用的是 24h 滑动窗口 + cad24/cad3（要秒级
+    create_time），而 data.json 的 works 只有「年-月-日」，做不到小时级 → 退到
+    日粒度近似。好处是和左边「发布分布」柱状图同一份数据源：柱子高那天线条一般也高，
+    两张图可以互相解释；代价是跨零点的连发算不进同一天，所以文案写「近似」。
+    """
+    try:
+        key = (os.path.getmtime(DATA_JSON), os.path.getsize(DATA_JSON), int(days))
+    except OSError:
+        key = (0, 0, int(days))
+    with _PUB_LOCK:
+        if _TIER_HIST["key"] == key and _TIER_HIST["val"] is not None:
+            return _TIER_HIST["val"]
+
+    load_data()
+    end = _dt.date.today()
+    start = end - _dt.timedelta(days=days - 1)
+    lo, hi = start.isoformat(), end.isoformat()
+    # 只给区间内的日期计数：35 万条全量建字典没必要，内存和耗时都白花
+    cnt = {}
+    for uid, a in (CACHE.get("accounts") or {}).items():
+        if not isinstance(a, dict):
+            continue
+        for w in (a.get("works") or []):
+            d = w.get("date") or ""
+            if len(d) == 10 and lo <= d <= hi:
+                k = (uid, d)
+                cnt[k] = cnt.get(k, 0) + 1
+    per = {}
+    for (_uid, d), n in cnt.items():
+        if n >= 2:
+            per[d] = per.get(d, 0) + 1
+    out = []
+    for i in range(days):
+        d = (start + _dt.timedelta(days=i)).isoformat()
+        out.append({"d": d, "n": per.get(d, 0)})
+    val = {
+        "ok": True,
+        "days": out,
+        "today": hi,
+        "span": days,
+        "approx": "每天发布 ≥2 条作品的作者数（日粒度近似沸档）",
+    }
+    with _PUB_LOCK:
+        _TIER_HIST["key"] = key
+        _TIER_HIST["val"] = val
     return val
 
 
@@ -5718,6 +5776,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/watch/summary":
             try:
                 self._send_json(_watch_summary())
+            except Exception as e:  # noqa: BLE001
+                self._send_json({"ok": False, "error": str(e)}, 500)
+            return
+
+        # 追更：沸档作者数近 N 天的日序列（仪表盘折线图用，日粒度近似，见 _tier_history）
+        if path == "/api/watch/tier_history":
+            try:
+                _d = int((parsed_q.get("days") or ["14"])[0])
+            except (TypeError, ValueError):
+                _d = 14
+            _d = max(3, min(90, _d))
+            try:
+                self._send_json(_tier_history(_d))
             except Exception as e:  # noqa: BLE001
                 self._send_json({"ok": False, "error": str(e)}, 500)
             return

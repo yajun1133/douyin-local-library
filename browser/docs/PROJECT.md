@@ -762,7 +762,8 @@ DouK 的 `IMAGE_INDEX = -1` / `VIDEO_INDEX = -1` 就是取最后一份。之前�
 - 日期倒推用 `dashShiftDay()`（UTC），**不能用本地时间**：夏令时那天会差 1 小时、柱子错位一天。
 - `backToList()` 里有 `returnView === 'dashboard'` 分支 —— 目前仪表盘不打开详情，但分支要齐，否则以后加「点柱子看作品」会一律退回作者列表。
 - **入场动效（2026-11-30）**：柱子 `scaleY` 依次升起 / 环形顺时针展开 / 四格数字 0→终值滚动 / 卡片上浮 10px，只在 `openDashboardView()` 后的首次渲染播一次（`dashState.played`），切区间不重播。细节见附录 A 2026-11-30 条。
-- **追更体检条 + 维护中心（2026-11-30）**：顶部一条横向状态条（运行状态 / 今日已查 / 待查 / 在追人数 / 连空 / 六档胶囊，点整条进追更页），底部一张「维护中心」卡片（重复副本 / 回收站 / 缩略图+转码缓存 / 账号缺口，前三格点击进对应页）。数据来自 `/api/watch/summary`（**轻量聚合**，不是 `/api/watch/status` 那 947 KB 明细）、`/api/files/overview`、`/api/recycle/list`、`/api/cache_info`、`/api/data_health`（11-30 起多回 `no_sec` / `no_cover` / `no_status`）。六路并行，任一路失败只让对应格子显示「—」，不拖累主图。
+- **三块布局（2026-11-30）**：左上「发布分布柱状图 + 账号状态环形图」并排；右侧 300px 一列放「追更运行中」方块（状态点 / 今日已查 / 在追人数 / 待查或冷却 / 连空提示 + 七档竖向排列，每档带占比条，点整块进追更页）；下方通栏「沸档作者 · 近 14 天」折线。数据来自 `/api/watch/summary`（轻量聚合，**不是** `/api/watch/status` 那 947 KB 明细）与 `/api/watch/tier_history`。四路并行，任一路失败只让对应卡片停在「读取中…」。
+- **沸档折线的口径（重要）**：后端 `_tier_history()` 按「某天发布 ≥2 条作品」算该天在沸档附近的作者数 —— 真 `tier_of()` 要秒级 `create_time`，而 data.json 只有日期，只能退到日粒度近似；好处是和左边柱状图同一份数据（柱高那天线一般也高）。**最后一点是今天、还没过完**，所以折线最后一段画虚线，副标题也写明「今天还没过完」。
 
 **文件管理**顶部一排横向 chip（原来是三段 section 纵向堆着，回收站要滚到底才看得见）：
 
@@ -930,13 +931,13 @@ PY="C:/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.ex
 
 > 2026-11-19 整理：本节**只留 2026-11-06 之后**的改动（按时间倒序）。更早的条目原样搬到 [`archive/CHANGELOG-2026-11-05之前.md`](archive/CHANGELOG-2026-11-05之前.md)；更早的逐版本明细还在 `本地 _archive/ 下的历史详述（含真实账号信息，未随仓库发布）`。
 
-- **2026-11-30 仪表盘扩成「值班台」：追更体检条 + 维护中心**
-  ① **需求**：用户问「仪表盘还有什么推荐我要加的东西吗？先列一下」→ 列了六项，选「先做 1+2」（维护中心 + 追更体检）。
-  ② **新增轻量接口 `/api/watch/summary`**：仪表盘只要十来个聚合数字，没必要为它拉 `/api/watch/status` 的 1391 行明细（实测 947 KB / 324 ms）。新接口只读 `watch.json` + `state.json`（170 ms），**档位仍调 `WC.tier_of()`**，不另写规则（同一口径只许一处实现）；`next_check` 回「最早一个到点时间」，已过由前端显示「有到点的待查」——显示一个过去的时间点会让人以为排期坏了。
-  ③ **`/api/data_health` 扩四个字段**：`total_authors` / `no_sec` / `no_cover` / `no_status`，按 **data.json 的账号**算（不是标注表）：缺 SEC_UID 影响能不能追更、无封面影响列表观感，属于库本身的缺口。`load_data()` 用 try 包住——索引没建好也不能让体检整块 500。
-  ④ **前端**：`refreshDashboard()` 从 2 路扩到 6 路并行（publish_stats / data_health / files/overview / recycle/list(POST) / cache_info / watch/summary），任何一路失败只置 null、对应格子显示「—」；新增 `dashWatchBarHtml()` / `dashMaintHtml()` / `dashClock()` / `dashOpenFiles()`。档位胶囊**直接复用 `.wv-tag.boil…`**，颜色和文字两处必然一致，不再单独调一套色值。
-  ⑤ **口径**：「合计可回收」= 重复副本 + 回收站 + 缓存，**不含封面**（封面是数据不是缓存）；缓存上限 = 缩略图上限 + 转码上限（3072 + 300 MB，可改）；「连空」只数还没到停用阈值的（到阈值已停用，归「已停用」看）。
-  ⑥ **验证**：真接口 `watch/summary` 170 ms、`data_health` 30 ms；真页面（1600×1200）→ 体检条「追更运行中 · 今日已查 4,113 次 · 有到点的待查 · 在追 1,387/1,427 位 · 连空 1 位」+ 7 个档位胶囊；维护中心「0 B / 1.7 GB / 2.8 GB / 缺 SEC_UID 6 · 无封面 6 · 未标状态 1,678」，合计 4.5 GB，`scrollWidth == clientWidth` 无横向溢出；点「重复副本」→ `view=files, tab=dup`，点体检条 → `view=watch`。`selftest_ui [18]` 新增 18 项，三份自测全通过。
+- **2026-11-30 仪表盘改三块：左上柱状图 + 环形图，右侧追更方块，下方沸档折线**
+  ① **需求**（用户逐条给的布局）：左上保留柱状图和扇形图；把「追更运行中」放到扇形图右边、做成方块，所有档位在右侧竖向排列；下方把「沸腾」做成线性图，表示沸档作者近几天的变化；不要维护中心。
+  ② **布局**：`dashViewHtml` 拆成 `.dash-grid`（左列 1fr + 右列 300px）→ 左列 `.dash-left` 里再 `.dash-row`（柱 1.6fr / 环 1fr）+ 折线卡；`.dash-body` 上限 980 → 1180px。窄屏 1180 先把右列掉到最下方，860 再把柱和环竖起来。
+  ③ **新接口 `/api/watch/tier_history?days=14`**：`_tier_history()` 遍历 data.json 的 works，按 (uid, 日期) 计数，某天 ≥2 条即算该天在沸档附近 —— **日粒度近似**（真 `tier_of()` 要秒级 create_time，data.json 只有日期），和发布分布柱状图同源。缓存 key 用 data.json mtime+size：命中 1ms，冷启约 0.5s。
+  ④ **折线画法**：SVG `polyline` + 面积。`preserveAspectRatio="none"` 会把线宽一起拉伸，所以必须带 `vector-effect="non-scaling-stroke"`；**最后一段单独画虚线**（今天没过完、数值天然偏低，实线会被读成「突然凉了」）。只用一条 `dash-line-tail` 覆盖 `stroke-dasharray`。
+  ⑤ **移除**：`dashMaintHtml` / `dashOpenFiles` / `.dash-bar` / `.dash-maint` 全部删除；`refreshDashboard` 从 6 路降到 4 路（publish_stats / data_health / watch/summary / tier_history）。`/api/data_health` 的 `no_sec` / `no_cover` / `no_status` 字段**保留**（成本几乎为零，设置页以后可能用）。
+  ⑥ **验证**：真页面 1600×1200 → `gridCols = 862px 300px`、追更列 x=1130 在环形右侧（787+325=1112）、折线 x=250 y=647 宽 862、14 个点（13 点实线 + 2 点虚线）、`scrollWidth == clientWidth`；`selftest_ui [18]` 改写 17 项全过。顺手修了一条过时断言：原「没有网格线」查的是字符串 `dash-grid`，撞上了新布局类名，改成查 `<line>` 标签。
 
 - **2026-11-30 仪表盘入场动效（柱子升起 / 环形展开 / 数字滚动 / 卡片上浮）**
   ① **需求**（用户原话）：「仪表盘界面加个动效」。给出的四个方向里选了「打开时入场动效」。

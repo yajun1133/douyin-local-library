@@ -95,6 +95,34 @@ STATUS_ALIAS = {"停更/偶尔更": "停更/偶更", "停更": "停更/偶更"}
 # 默认「不能设置更新频率」的账号状态（用户要求：注销/禁言/封号/卖号等不能设更新频率）
 DEFAULT_FREQ_DISABLED_STATUS = ["注销", "禁言/封号", "卖号"]
 
+# 「不能追更」的账号状态（2026-11-30 用户口径）：
+#   注销   —— 号都没了，接口查不到任何新作品，追更纯空转；
+#   卖号   —— 已经换人经营，追到的是别人的作品；
+#   不好看了 —— 用户明确不再要，追更等于白占号池额度。
+# 和上面「不能设更新频率」是**两套口径**（那边含禁言/封号、不含不好看了），别合并。
+# 文案只写在这一处：/api/settings 把整张表下发给前端，前端只负责显示，
+# 免得前后端各写一句、改一处忘一处。
+WATCH_BLOCK_STATUS = [
+    ("注销", "不能给注销的账号追更：这个号已经注销，查不到任何新作品"),
+    ("卖号", "不能给卖号的账号追更：号已经换过人，追到的是别人的作品"),
+    ("不好看了", "不能给「不好看了」的账号追更：你已把它标成不再要，改回正常状态再追"),
+]
+
+
+def watch_block_reason(status):
+    """这个账号状态是否禁止追更：禁止返回给用户看的那句话，允许返回空串。
+
+    用 `in` 而不是 `==`：存量里偶见「账号已注销」「卖号（已确认）」这类带前缀后缀的写法，
+    精确匹配会漏掉，结果照样能加进名单。三个关键词互不包含，不会误伤「禁言/封号」。
+    """
+    s = str(status or "").strip()
+    if not s:
+        return ""
+    for key, why in WATCH_BLOCK_STATUS:
+        if key in s:
+            return why
+    return ""
+
 DEFAULT_SETTINGS = {
     # 不能设更新频率的账号状态（这些账号没有「更新」可言）
     "update_freq_disabled_status": DEFAULT_FREQ_DISABLED_STATUS,
@@ -4632,6 +4660,13 @@ def _watch_add(tokens):
         if str(uid) in have:
             skipped.append(a.get("nickname") or str(uid))
             continue
+        # 注销 / 卖号 / 不好看了：不许进名单（2026-11-30 用户要求）。
+        # 放进 errors 而不是 skipped：skip 是「已经在名单里」，
+        # 这里是「永远不该加」，得让用户看见原因。
+        why = watch_block_reason(a.get("status"))
+        if why:
+            errors.append(why + "（" + (a.get("nickname") or str(uid)) + "）")
+            continue
         watch["authors"].append({
             "uid": str(uid), "sec_uid": a.get("sec_uid") or "",
             "nickname": a.get("nickname") or "", "added_at": WC.now_str(),
@@ -4713,8 +4748,16 @@ def _watch_add_batch(data):
         watch = WC.load_watch()
         have = {str(a.get("uid")): a for a in (watch.get("authors") or [])}
         added = updated = 0
+        blocked = []
         for u in targets:
             a = accounts.get(u) or {}
+            # 注销 / 卖号 / 不好看了：整批跳过，不写名单（2026-11-30）。
+            # 批量入口最容易一口气灌进十几个废号，所以这里单独统计给人看，
+            # 不能和 unknown（认不出）混在一起说。
+            why = watch_block_reason(a.get("status"))
+            if why:
+                blocked.append({"uid": u, "nickname": a.get("nickname") or u, "reason": why})
+                continue
             item = have.get(u)
             if item is not None:
                 item["enabled"] = True
@@ -4753,7 +4796,7 @@ def _watch_add_batch(data):
             started = bool(r.get("ok"))
             err = "" if started else (r.get("error") or "")
     return {"ok": True, "added": added, "updated": updated,
-            "unknown": unknown, "interval": interval,
+            "unknown": unknown, "blocked": blocked, "interval": interval,
             "running": started, "error": err,
             "count": count}
 
@@ -4774,11 +4817,21 @@ def _watch_toggle(uid, enabled=None):
     hit = None
     for a in watch.get("authors") or []:
         if str(a.get("uid")) == str(uid):
-            a["enabled"] = (not a.get("enabled", True)) if enabled is None else bool(enabled)
             hit = a
             break
     if not hit:
         return {"ok": False, "error": "名单里没有这个 uid"}
+    # 先把「目标状态」算出来再判，别拿 a["enabled"] 的反面当数据源
+    # （2026-11-30：启停按钮的语义问题在号池那边踩过一次，这里一次写清）
+    target = (not hit.get("enabled", True)) if enabled is None else bool(enabled)
+    if target:
+        # 注销 / 卖号 / 不好看了：不许重新启用（2026-11-30 用户要求）。
+        # 停用不拦 —— 状态被改坏之后，用户得能把这人从队列里摘掉。
+        acc = (CACHE.get("accounts") or {}).get(str(uid)) or {}
+        why = watch_block_reason(acc.get("status"))
+        if why:
+            return {"ok": False, "error": why, "blocked": "status"}
+    hit["enabled"] = target
     WC.save_watch(watch)
     if hit.get("enabled", True):
         # 「扫不到」连败计数清零（否则下一轮扫空又立刻被停用）
@@ -4948,6 +5001,12 @@ def _watch_mark(uid, enabled=True, sec_uid="", nickname="", interval=None):
 
     if enabled:
         acc = (CACHE.get("accounts") or {}).get(uid) or {}
+        # 注销 / 卖号 / 不好看了：一律不许加入或恢复追更（2026-11-30 用户要求）。
+        # 只拦「加」这一侧：已经在名单里、状态才被改坏的，得让用户还能点掉退出。
+        why = watch_block_reason(acc.get("status") or (hit or {}).get("status"))
+        if why:
+            return {"ok": False, "error": why, "blocked": "status",
+                    "status": str(acc.get("status") or "")}
         sec = (sec_uid or "").strip() or acc.get("sec_uid") or (hit or {}).get("sec_uid") or ""
         if not sec:
             return {"ok": False, "error": "这位作者还没有 SEC_UID，先填上才能追更"}
@@ -5949,6 +6008,10 @@ class Handler(BaseHTTPRequestHandler):
             }
             self._send_json({
                 "ok": True, "settings": resolved, "statuses": ALL_STATUS,
+                # 「不能追更」的账号状态 + 原因：文案只写在 WATCH_BLOCK_STATUS 一处，
+                # 前端点「追更」前用它本地判定并提示（2026-11-30）
+                "watch_block_status": [{"status": k, "reason": v}
+                                       for k, v in WATCH_BLOCK_STATUS],
                 "defaults": {
                     "data_dir": os.path.dirname(DATA_JSON),
                     "ffmpeg": FFMPEG,

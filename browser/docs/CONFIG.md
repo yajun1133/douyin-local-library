@@ -310,6 +310,12 @@ curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/data_health"
 ::     返回 {ok, days:["2026-11-17",...], series:{boil:[..],hot:[..],...}, today, span, approx}
 curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/watch/tier_history?days=14"
 
+:: 8f) 详情页「自动追更」开关（/api/watch 的 mark）：注销 / 卖号 / 不好看了 一律拒绝
+::     （2026-11-30 用户口径）。拒绝时 HTTP 仍是 200，body 回
+::     {ok:false, error:"不能给注销的账号追更：…", blocked:"status", status:"注销"}，
+::     名单一个字都不写。同一套状态表随 /api/settings 的 watch_block_status 下发给前端。
+curl --noproxy 127.0.0.1 -X POST "http://127.0.0.1:8723/api/watch" -H "Content-Type: application/json" -d "{\"action\":\"mark\",\"uid\":\"102577088313\",\"enabled\":true}"
+
 :: 9) 插件服务：按 sec_uid 查本地有没有
 curl --noproxy 127.0.0.1 "http://127.0.0.1:8790/lookup?sec_uid=MS4wLjABAAAA..."
 

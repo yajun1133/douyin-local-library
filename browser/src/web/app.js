@@ -156,6 +156,9 @@ const state = {
     })(),
     // 不能设置更新频率的账号状态（来自设置：注销/禁言/封号/卖号等）
     updateFreqDisabledStatus: [],
+    // 不能追更的账号状态 + 原因：由 /api/settings 的 watch_block_status 下发，
+    // 文案只在服务端 WATCH_BLOCK_STATUS 一处维护（2026-11-30 用户要求）
+    watchBlockStatus: [],
 };
 
 // 「每作者一行」一行里铺几个作品缩略图（后端 works 参数上限 40）
@@ -220,6 +223,9 @@ async function init() {
             const sResp = await fetch('/api/settings').then((r) => (r.ok ? r.json() : null));
             if (sResp && sResp.settings) {
                 state.updateFreqDisabledStatus = sResp.settings.update_freq_disabled_status || [];
+                // 注销 / 卖号 / 不好看了 不能追更：状态表和文案一起下发，别在前端另写一份
+                state.watchBlockStatus = sResp.watch_block_status
+                    || (sResp.settings && sResp.settings.watch_block_status) || [];
             }
         } catch (e) { /* 忽略 */ }
 
@@ -2008,13 +2014,22 @@ function watchBarHtml(a) {
     // 标签单独给一个「定档」，别再混进「追更中」（2026-11-19 用户要求）
     const fixed = inList && iv > 0;
     const label = on ? (fixed ? '定档' : '追更中') : (inList ? '已停用' : '未追更');
-    const tip = noSec
-        ? '这位作者还没有 SEC_UID：先在 SEC_UID 那一栏填上，才能加入追更'
-        : (on ? (fixed
-                ? '定档：按你指定的固定间隔检查，发现新作品自动下载。点一下退出'
-                : '正在追更：发新作品会自动下载。点一下取消')
-            : (inList ? '追更已停用（在追更面板里关掉的，或连续扫不到被自动停用）。点一下恢复'
-                : '加入追更：定时检查这位作者，发现新作品自动下载'));
+    // 2026-11-30：注销 / 卖号 / 不好看了 不许追更（后端同样会拒）。
+    // 按钮**不做 disabled** —— 点下去要能弹出「为什么不能」，
+    // 静默变灰只会让人以为按钮坏了；这里只加一个虚线灰边的视觉提示。
+    // 只拦「加」这一侧：已经在名单里的，得让人还能点掉退出。
+    const blockWhy = on ? '' : watchBlockReason(authorStatusText(a));
+    // 已经在追更、状态后来才被改成注销/卖号：提醒一句，但不动名单（由用户决定）
+    const statusWarn = on ? watchBlockReason(authorStatusText(a)) : '';
+    const tip = blockWhy
+        ? blockWhy
+        : (noSec
+            ? '这位作者还没有 SEC_UID：先在 SEC_UID 那一栏填上，才能加入追更'
+            : (on ? (fixed
+                    ? '定档：按你指定的固定间隔检查，发现新作品自动下载。点一下退出'
+                    : '正在追更：发新作品会自动下载。点一下取消')
+                : (inList ? '追更已停用（在追更面板里关掉的，或连续扫不到被自动停用）。点一下恢复'
+                    : '加入追更：定时检查这位作者，发现新作品自动下载')));
     const chips = WATCH_FREQS.map(function (f) {
         const v = f[0], lb = f[1];
         return '<span class="wf-chip' + (iv === v ? ' active' : '') + (on ? '' : ' disabled') + '"'
@@ -2023,13 +2038,15 @@ function watchBarHtml(a) {
             + ' onclick="setWatchInterval(\'' + a.uid + '\', ' + v + ')">' + lb + '</span>';
     }).join('');
     const dl = Number(a.watch_downloads || 0);
-    const meta = [watchNextText(a), dl ? '已自动下载 ' + dl + ' 个' : ''].filter(Boolean).join(' · ');
+    const meta = [statusWarn ? ('状态是「' + authorStatusText(a) + '」，建议取消追更') : '',
+        watchNextText(a), dl ? '已自动下载 ' + dl + ' 个' : ''].filter(Boolean).join(' · ');
     return '<div class="watch-bar' + (on ? ' on' : '') + (inList && !on ? ' paused' : '') + '" id="watchBar">'
         // 那句「追更后：发现新作品自动存进…」原来常驻在横栏里，占地方（2026-11-19 用户要求），
         // 改成鼠标放到标题上才显示
         + '<span class="wb-title" title="追更后：发现新作品自动存进这个作者的文件夹，'
         + '不需要 DouK，也不用你点">📡 自动追更</span>'
-        + '<button class="watch-switch' + (on ? ' on' : '') + '" id="watchSwitch" type="button"'
+        + '<button class="watch-switch' + (on ? ' on' : '') + (blockWhy ? ' blocked' : '')
+        + '" id="watchSwitch" type="button"'
         + ' onclick="toggleWatch(\'' + a.uid + '\')" title="' + tip + '"'
         + ' aria-pressed="' + (on ? 'true' : 'false') + '">'
         + '<span class="ws-dot"></span>' + label + '</button>'
@@ -2076,6 +2093,14 @@ async function toggleWatch(uid) {
     const btn = document.getElementById('watchSwitch');
     if (!btn || btn.classList.contains('busy')) return;   // 连点保护：别一秒点出三条名单
     const wasOn = !!(a.watching && a.watch_enabled !== false);
+    // 2026-11-30：注销 / 卖号 / 不好看了 不允许加入或恢复追更。
+    // 点下去当场说清楚为什么（三句文案由服务端下发），请求都不发；
+    // 后端 _watch_mark 也会再拦一次，别的入口绕不过去。
+    // 注意拦的是「加」这一侧：已经开着的时候点一下是取消，必须放行。
+    if (!wasOn) {
+        const why = watchBlockReason(authorStatusText(a));
+        if (why) { showToast(why); return; }
+    }
     btn.classList.add('busy');
     btn.disabled = true;
     // 2026-11-22：服务端曾经因为一把被卡死的写锁而无限等待，按钮就一直转、永远不回来。
@@ -3958,6 +3983,9 @@ function setStatus(uid, value) {
     // 现在改成：值原样保留，只是这类账号不参与频率筛选（服务端 _t_freq 里已排除）。
     refreshTop();
     refreshStatusCounts();   // 状态列/等级/频率计数跟着变
+    // 状态刚被改成「注销 / 卖号 / 不好看了」时，追更开关要立刻变成不可按的样子，
+    // 别等用户点下去才看到提示（2026-11-30）
+    paintWatchBar();
     showToast('状态已更新');
 }
 
@@ -3992,6 +4020,35 @@ function canSetFreq(uid) {
     const a = (state.userData && state.userData.accounts[uid]) || {};
     const st = (a.status || '').trim();
     return (state.updateFreqDisabledStatus || []).indexOf(st) < 0;
+}
+
+// 详情页拿「当前状态」：优先读本地标注 —— 刚在详情页把状态改成注销/卖号时，
+// detailState.author 里还是打开页面那一刻的旧值，用它判会漏掉这一次改动。
+// 标注里没有（没标过状态）再退回接口返回的字段。
+function authorStatusText(a) {
+    if (!a) return '';
+    const rec = (state.userData && state.userData.accounts
+        && state.userData.accounts[String(a.uid)]) || {};
+    return String(rec.status || a.status || '').trim();
+}
+
+// 注销 / 卖号 / 不好看了：不能追更（2026-11-30 用户要求）。
+// 命中返回要提示给用户的那句话，允许追更返回空串。
+// 状态表与文案全部来自 /api/settings 下发的 watch_block_status —— 前端不另写一份，
+// 改口径只改 server.py 的 WATCH_BLOCK_STATUS。
+// 用 indexOf 而不是 === ：存量里有「账号已注销」这种带前后缀的写法，精确匹配会漏。
+function watchBlockReason(status) {
+    const s = String(status || '').trim();
+    if (!s) return '';
+    const list = state.watchBlockStatus || [];
+    for (let i = 0; i < list.length; i++) {
+        const it = list[i] || {};
+        const k = String(it.status || '');
+        if (k && s.indexOf(k) >= 0) {
+            return it.reason || ('「' + k + '」的账号不能追更');
+        }
+    }
+    return '';
 }
 
 function setFreq(uid, value) {

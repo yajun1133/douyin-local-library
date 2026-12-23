@@ -4308,7 +4308,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c233';
+    content: 'v20261115c235';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -8356,3 +8356,16 @@ details > summary:focus-visible {
     .dash-wl-chart.dash-draw .dash-wl-yax span,
     .dash-wl-chart.dash-draw .dash-wl-x span { animation: none; }
 }
+
+/* 追更开关：状态是「注销 / 卖号 / 不好看了」时的样子（2026-11-30）。
+   按钮**不 disable** —— 点下去要弹出「为什么不能追更」，静默变灰只会让人以为坏了。
+   所以这里只做「看着不能按」的视觉提示：灰底、虚线边、十字光标。 */
+.watch-switch.blocked {
+    border-style: dashed;
+    border-color: #cbd5e1;
+    background: #f1f5f9;
+    color: #94a3b8;
+    cursor: not-allowed;
+}
+.watch-switch.blocked .ws-dot { background: #cbd5e1; box-shadow: none; }
+.watch-switch.blocked:hover { background: #e2e8f0; border-color: #94a3b8; color: #64748b; }

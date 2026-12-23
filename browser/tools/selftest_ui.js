@@ -71,6 +71,7 @@ try {
         + ' ncState, ncRender, ncRenderFilterRows, ncUpdateScopeSum, ncLatestRange,'
         + ' ncSetView, ncSetFilter, ncBadge, ncRowHtml, ncCardHtml, ncRenderScope,'
         + ' watchBarHtml, WATCH_FREQS, ndMergeItem, afOptions, afVisible, afRowText,'
+        + ' watchBlockReason, authorStatusText,'
         + ' afPutParams, afSentence, watchFixOptions, watchFixVisible,'
         + ' filesState, renderFilesTabs, dashState, dashViewHtml, dashSeries, dashShiftDay,'
         + ' dashStatusRingHtml, dashWatchLineHtml, dashTierLineSvg, dashPickTier, DASH_TIERS,'
@@ -573,6 +574,34 @@ chk('定档作者：开关写「定档」而不是「追更中」',
     wbFix.indexOf('定档</button>') >= 0 && wbFix.indexOf('追更中</button>') < 0,
     wbFix.slice(wbFix.indexOf('watch-switch'), wbFix.indexOf('watch-switch') + 120));
 chk('定档作者的按钮仍在（照样能立刻全扫）', wbFix.indexOf('立即全扫') >= 0, '');
+
+// 2026-11-30 用户要求：注销 / 卖号 / 不好看了 一律不许追更。
+// 状态表 + 文案由服务端 /api/settings 的 watch_block_status 下发，前端只负责显示与拦截。
+T.state.watchBlockStatus = [
+    { status: '注销', reason: '不能给注销的账号追更：这个号已经注销，查不到任何新作品' },
+    { status: '卖号', reason: '不能给卖号的账号追更：号已经换过人，追到的是别人的作品' },
+    { status: '不好看了', reason: '不能给「不好看了」的账号追更：你已把它标成不再要，改回正常状态再追' },
+];
+const wbGone = T.watchBarHtml({ uid: 'uw_block_x1', sec_uid: 'MS4wLjABgggg', nickname: '注销的',
+    watching: false, watch_enabled: false, watch_interval: 0, watch_next: 0, status: '注销' });
+chk('注销号：追更开关带 blocked（看着不能按）', /watch-switch blocked/.test(wbGone),
+    (wbGone.match(/<button class="watch-switch[^>]*>/) || [''])[0]);
+const _gb = (wbGone.match(/<button class="watch-switch[^>]*>/) || [''])[0];
+chk('注销号：按钮**没有** disabled（点下去要能弹原因）', _gb.indexOf('disabled') < 0, _gb);
+chk('注销号：title 直接写明不能追更', wbGone.indexOf('不能给注销的账号追更') >= 0, '');
+const wbBad = T.watchBarHtml({ uid: 'uw_block_x2', sec_uid: 'MS4wLjABhhhh', nickname: '不好看了的',
+    watching: false, watch_enabled: false, watch_interval: 0, watch_next: 0, status: '不好看了' });
+chk('「不好看了」同样被拦', /watch-switch blocked/.test(wbBad) && wbBad.indexOf('不能给「不好看了」') >= 0, '');
+const wbNormal = T.watchBarHtml({ uid: 'uw_block_x3', sec_uid: 'MS4wLjABiiii', nickname: '正常的',
+    watching: false, watch_enabled: false, watch_interval: 0, watch_next: 0, status: '正常' });
+chk('正常号不误伤（没有 blocked）', wbNormal.indexOf('watch-switch blocked') < 0, '');
+// 已经在追更、状态后来才被改坏：不改名单，只在横栏里提醒
+const wbOnGone = T.watchBarHtml({ uid: 'uw_block_x4', sec_uid: 'MS4wLjABjjjj', nickname: '追更中的注销号',
+    watching: true, watch_enabled: true, watch_interval: 0, watch_next: 0, status: '注销' });
+chk('已追更+状态注销：按钮仍是「追更中」（能点掉退出）+ 一行提醒',
+    /watch-switch on/.test(wbOnGone) && wbOnGone.indexOf('建议取消追更') >= 0, '');
+chk('前端判定与下发状态表同口径', T.watchBlockReason('账号已注销').length > 0 && T.watchBlockReason('禁言/封号') === '', '');
+T.state.watchBlockStatus = [];
 
 console.log('\n[13] 文件管理三块 + 仪表盘发布分布（2026-11-28）');
 // 90 天假数据，跨 3 个自然月（8/9/10），用来验「按日补齐」和「全部按月聚合」两种口径

@@ -4309,7 +4309,10 @@ def _watch_summary():
     """
     watch = WC.load_watch()
     state = WC.load_state()
-    cfg = watch.get("settings") or {}
+    # 2026-11-30：合并 DEFAULT_CFG 再读 —— 仪表盘要把「多久之内发过算这一档 / 多久查一次」
+    # 原样显示给用户，而 watch.json 只存用户改过的键，直接读 settings 会漏掉没改过的项
+    # （显示成「undefined 天内」）。tier_of() 本身也带 or 兜底，合并后行为完全一致。
+    cfg = {**WC.DEFAULT_CFG, **(watch.get("settings") or {})}
     hb = float(state.get("heartbeat") or 0)
     pid = _watch_pid()
     running = bool(hb) and (time.time() - hb) < WATCH_HEARTBEAT_LIMIT and _watch_alive(pid)
@@ -4365,6 +4368,14 @@ def _watch_summary():
         "account_count": n_acc,
         "no_api": n_noapi,
         "next_check": next_check,
+        # 六档的边界与检查间隔（仪表盘悬停档位时显示「多久之内发过 / 多久查一次」用）。
+        # 数字必须从设置里取 —— 用户改过 interval_hot 的话前端要跟着变，不许前端写死一份。
+        "tier_cfg": {k: cfg.get(k) for k in (
+            "boil_hours", "hot_days", "warm_days", "cool_days", "chill_days",
+            "boil_n24", "boil_n3",
+            "interval_boil", "interval_hot", "interval_warm",
+            "interval_cool", "interval_chill", "interval_frozen",
+        )},
     }
 
 

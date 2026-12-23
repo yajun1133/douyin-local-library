@@ -10714,6 +10714,7 @@ let dashState = {
 // 和「用户马上又点了一次仪表盘」两次调用叠在一起时，旧 timer 不会把新一轮的
 // dash-in 提前摘掉（摘掉 = 动画被腰斩，卡片直接闪到终态）。
 let dashInTimer = 0;
+let dashLineTimer = 0;
 
 function dashPad2(n) { return (n < 10 ? '0' : '') + n; }
 
@@ -10796,6 +10797,12 @@ function renderDashboard() {
         sub.textContent = (p && p.total) ? (dashFmt(p.total.works) + ' 个作品 · ' + fmtBytes(p.total.bytes)) : '';
     }
     if (intro) dashPlayIntro();
+    // 追更卡片的两处悬停（折线看某天、档位看规则/频率）都是重绘后现绑的：
+    // innerHTML 一换，上一批监听器就随旧节点一起没了。
+    dashBindLine();
+    dashBindTierTip();
+    // 折线擦出来的动效跟柱子/数字同一口径：只在「本次打开的第一次渲染」播
+    if (intro) dashPlayLine();
 }
 
 // ===== 仪表盘入场动效（2026-11-30 用户要求「仪表盘界面加个动效」）=====
@@ -10966,20 +10973,69 @@ function dashViewHtml(intro) {
 }
 
 // ===== 追更卡片：左折线 + 右档位列表（2026-11-30 用户要求「这两样合成一张卡片」）=====
-// 顶部一行状态（运行中 / 今日已查 / 在追人数）；下面左边是折线、右边六档竖排。
+// 顶部一行状态（运行中 / 今日已查 / 在追人数）；下面左边是折线、右边七行档位。
 // 点右边任一档，左边折线就切到那一档近 14 天的作者数（六档都能回溯，口径见后端
-// _tier_history）。定档是手动设的固定间隔、没有历史，只显示数量、不可点。
+// _tier_history）。「定」是手动指定的固定间隔、没有历史，只显示数量、不可点。
 // 档位色和标签复用追更页 .wv-tag.boil… 那一套，两处必须一致。
 const DASH_TIERS = [['boil', '沸'], ['hot', '热'], ['warm', '温'], ['cool', '凉'],
-    ['chill', '寒'], ['frozen', '冻'], ['fixed', '定档']];
+    ['chill', '寒'], ['frozen', '冻'], ['fixed', '定']];
 const DASH_TIER_COLOR = {
     boil: '#b3143c', hot: '#c2410c', warm: '#96610a',
     cool: '#1a5fb4', chill: '#51617a', frozen: '#8090a8',
 };
 
+// 折线几何常量：SVG 画线与「悬停定位」共用同一份 —— 两处各写一套必然错位。
+// SVG 是 preserveAspectRatio="none" 拉伸铺满的，用户坐标 → 像素只有这一个换算关系。
+const DASH_LINE_W = 1000;
+const DASH_LINE_H = 190;
+const DASH_LINE_PADX = 6;   // 左右各留一点，首末点的 2px 描边不会被切掉
+const DASH_LINE_PADY = 16;  // 上下留白：顶部给悬停气泡、底部给 0 刻度
+
+// 秒 → 「15 分钟 / 1 小时 / 3 天」。
+// ⚠ 间隔是用户可改的设置项（实测这位用户把「凉」改成 12 小时、「寒」改成 24 小时，
+// 都不是默认值），所以文案一律由后端 tier_cfg 现算，前端不许写死一份。
+function dashDur(sec) {
+    const s = Number(sec) || 0;
+    if (s <= 0) return '';
+    if (s < 3600) return Math.round(s / 60) + ' 分钟';
+    if (s < 86400) {
+        const hh = s / 3600;
+        return (Number.isInteger(hh) ? hh : hh.toFixed(1)) + ' 小时';
+    }
+    const dd = s / 86400;
+    return (Number.isInteger(dd) ? dd : dd.toFixed(1)) + ' 天';
+}
+
+// 「这一档是多久之内发过作品」—— 悬停提示的左半句。
+// 边界与 watch_core.tier_of() 同一套数字，只是换成自然日说法（data.json 没有秒级时间）。
+function dashTierWhen(k, c) {
+    if (!c || !c.boil_hours) return '';
+    const mon = Math.round(Number(c.chill_days) / 30);
+    switch (k) {
+        case 'boil': return `${c.boil_hours}h 内发过 ≥${c.boil_n24} 条`;
+        case 'hot': return `${c.hot_days} 天内发过作品`;
+        case 'warm': return `${c.warm_days} 天内发过作品`;
+        case 'cool': return `${c.cool_days} 天内发过作品`;
+        case 'chill': return `${mon} 个月内发过作品`;
+        case 'frozen': return `${mon} 个月以上没发`;
+        default: return '';
+    }
+}
+
+// 「多久查一次」—— 悬停提示的右半句。取不到就返回空串，宁可不显示也不写错数字。
+function dashTierFreq(k, c) {
+    const key = {
+        boil: 'interval_boil', hot: 'interval_hot', warm: 'interval_warm',
+        cool: 'interval_cool', chill: 'interval_chill', frozen: 'interval_frozen',
+    }[k];
+    const d = key && c ? dashDur(c[key]) : '';
+    return d ? '每 ' + d + '查一次' : '';
+}
+
 function dashWatchLineHtml() {
     const w = dashState.watch;
     const h = dashState.tierHist;
+    const cfg = (w && w.tier_cfg) || {};
     const tiers = (w && w.tiers) || {};
     const sel = dashState.tierSel || 'boil';
     const selName = (DASH_TIERS.find(([k]) => k === sel) || ['', '沸'])[1];
@@ -10994,7 +11050,9 @@ function dashWatchLineHtml() {
         </div>`
         : `<div class="dash-wl-head"><span class="dash-bar-dot"></span><b>追更状态读取中…</b></div>`;
 
-    // 右列：六档恒显示（0 也列出来，一眼看全）；定档只在有值时出现，且不可点
+    // 右列：六档恒显示（0 也列出来，一眼看全）；「定」只在有值时出现，且不可点。
+    // 每行不带 title：悬停提示改由 .dash-tier-tip 那块浮层显示「多久之内发过 · 多久查一次」
+    // （2026-11-30 用户明确要求换掉原来那句「点一下看这一档近几天的变化」）。
     const total = DASH_TIERS.reduce((s, [k]) => s + (Number(tiers[k]) || 0), 0) || 1;
     const rows = DASH_TIERS
         .filter(([k]) => (k === 'fixed' ? Number(tiers.fixed) > 0 : true))
@@ -11004,9 +11062,10 @@ function dashWatchLineHtml() {
             const on = k === sel;
             const isFix = k === 'fixed';
             const color = DASH_TIER_COLOR[k] || '#94a3b8';
+            const title = isFix ? ' title="手动定档：按你指定的固定间隔查，不按活跃度分档"' : '';
             return `<div class="dash-wl-tier${on ? ' on' : ''}${isFix ? ' fix' : ''}"
-                ${isFix ? 'title="手动定档，没有历史走势"'
-                    : `role="button" tabindex="0" onclick="dashPickTier('${k}')" title="点一下看这一档近几天的变化"`}>
+                data-tier="${k}"${isFix ? ''
+                    : ` role="button" tabindex="0" onclick="dashPickTier('${k}')"`}${title}>
                 <i class="dash-wl-dot" style="background:${color}"></i>
                 <span class="dash-wl-kind">${t}</span>
                 <b class="dash-wl-n">${dashFmt(n)}</b>
@@ -11019,16 +11078,22 @@ function dashWatchLineHtml() {
         <div class="dash-wl-body">
             <div class="dash-wl-chart">
                 <div class="dash-wl-title"><span style="color:${selColor}">${selName}档</span>
-                    · 近 ${(h && h.span) || 14} 天</div>
+                    · 近 ${(h && h.span) || 14} 天 · <em>作者数</em></div>
                 ${dashTierLineSvg(h, sel, selColor)}
                 <p class="dash-wl-note" title="按作品发布时间推算的日粒度档位（当天 ≥2 条算沸）· 今天还没过完，最后一点是截至现在的累计">今天未过完，末点为当前累计</p>
             </div>
             <div class="dash-wl-tiers">${rows}</div>
         </div>
+        <div class="dash-tier-tip"></div>
     </aside>`;
 }
 
-// 选中档位的折线（同一张卡片内切换；颜色跟着档位走，和右边列表的小点一致）
+// 选中档位的折线（同一张卡片内切换；颜色跟着档位走，和右边列表的小点一致）。
+// 2026-11-30 用户要求「横轴和竖轴都要标上内容，不要这么光秃秃的」，所以：
+//   纵轴 = 3 个刻度（max / 中 / 0）+ 横向网格线；刻度文字用 **HTML** 绝对定位，
+//     不能用 SVG <text> —— preserveAspectRatio="none" 会把文字一起横向拉伸变形。
+//   横轴 = 每 2~3 天一个「月-日」，首末必留；同样用 HTML 定位（.dash-wl-x）。
+//   悬停 = 竖线 + 高亮点 + 「这一天有多少位作者」，由 dashBindLine() 绑事件。
 function dashTierLineSvg(h, key, color) {
     if (!h || !h.series || !h.series[key]) {
         return `<div class="dash-wl-empty">没有这一档的历史</div>`;
@@ -11037,47 +11102,186 @@ function dashTierLineSvg(h, key, color) {
     const vals = h.series[key] || [];
     const n = Math.min(rows.length, vals.length);
     if (n < 2) return `<div class="dash-wl-empty">数据不足（至少两天）</div>`;
-    const W = 1000;
-    const H = 190;
-    const PADX = 4;
-    const PADY = 16;
+    const W = DASH_LINE_W;
+    const H = DASH_LINE_H;
+    const PADX = DASH_LINE_PADX;
+    const PADY = DASH_LINE_PADY;
     const spanX = W - PADX * 2;
     const spanY = H - PADY * 2;
     const max = Math.max(1, ...vals);
-    const pts = vals.slice(0, n).map((v, i) => {
-        const x = PADX + (i * spanX) / (n - 1);
-        const y = PADY + spanY - ((Number(v) || 0) / max) * spanY;
-        return [x, y];
-    });
+    const yOf = (v) => PADY + spanY - ((Number(v) || 0) / max) * spanY;
+    const xOf = (i) => PADX + (i * spanX) / (n - 1);
+    const pts = vals.slice(0, n).map((v, i) => [xOf(i), yOf(v)]);
     const toPt = (p) => p[0].toFixed(1) + ',' + p[1].toFixed(1);
-    const line = pts.map(toPt).join(' ');
     // 最后一段（今天）画虚线：今天还没过完，实线会被读成「突然掉下来」
     const solid = pts.slice(0, Math.max(1, n - 1)).map(toPt).join(' ');
     const tail = pts.slice(Math.max(0, n - 2)).map(toPt).join(' ');
-    const area = 'M' + PADX + ',' + (H - PADY) + ' L' + line.replace(/ /g, ' L')
-        + ' L' + (W - PADX) + ',' + (H - PADY) + ' Z';
-    const labIdx = [0, Math.floor((n - 1) / 2), n - 1];
-    const labs = labIdx.map((i) => '<span>' + escapeHtml(String(rows[i]).slice(5)) + '</span>').join('');
+    const area = 'M' + toPt(pts[0]) + ' L' + pts.slice(1).map(toPt).join(' L')
+        + ' L' + toPt(pts[n - 1]) + ' L' + (W - PADX) + ',' + (H - PADY)
+        + ' L' + PADX + ',' + (H - PADY) + ' Z';
+
+    // 纵轴 3 刻度。中间值取整后再定位，免得出现「97」标在 96.5 的位置。
+    const mid = Math.round(max / 2);
+    const ticks = [max, mid, 0];
+    const grid = ticks.map((v) => `<line class="dash-wl-grid" x1="0" x2="${W}"
+        y1="${yOf(v).toFixed(1)}" y2="${yOf(v).toFixed(1)}"></line>`).join('');
+    const yax = ticks.map((v) => `<span style="top:${((yOf(v) / H) * 100).toFixed(2)}%">${dashFmt(v)}</span>`).join('');
+
+    // 横轴：均分取 7 个刻度（末点必在，正好是今天）。
+    // 用 floor 不用 round —— round 会把 6.5 抬成 7，倒数第二个日期被推近末点，
+    // 窄卡上两个日期直接贴上（1600 窗口下折线区只有 235px，实测重叠 3px）。
+    // floor 保证间距单调不缩水，末段最多多一天，不会挤。
+    const cnt = Math.min(7, n);
+    const gapIdx = (n - 1) / Math.max(1, cnt - 1);
+    const idx = [];
+    for (let i = 0; i < cnt; i += 1) {
+        const k = Math.floor(i * gapIdx);
+        if (idx[idx.length - 1] !== k) idx.push(k);
+    }
+    if (idx[idx.length - 1] !== n - 1) idx[idx.length - 1] = n - 1;
+    const xlabs = idx.map((i) => {
+        const pct = (xOf(i) / W) * 100;
+        // 首点居中对齐：左对齐会让它比居中多伸出半个字宽，正好压到第二个日期上
+        // （1600 窗口下折线区只有 235px）。首个日期往左溢出的那 13px 落在纵轴刻度列里，
+        // 那一列在折线下方是空的，不挡任何字。末点仍右对齐，免得压到右边档位列表。
+        const tf = i === n - 1 ? 'translateX(-100%)' : 'translateX(-50%)';
+        return `<span style="left:${pct.toFixed(2)}%;transform:${tf}">${escapeHtml(String(rows[i]).slice(5))}</span>`;
+    }).join('');
+
     return `<div class="dash-wl-plot">
-        <svg class="dash-line-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"
-             aria-label="这一档作者数近 ${n} 天走势">
-            <path d="${area}" fill="${color}" opacity=".12"></path>
-            <polyline points="${solid}" fill="none" stroke="${color}" stroke-width="2"
-                vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"></polyline>
-            <polyline points="${tail}" fill="none" stroke="${color}" stroke-width="2"
-                stroke-dasharray="5 5" opacity=".7"
-                vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"></polyline>
-        </svg>
+        <div class="dash-wl-yax">${yax}</div>
+        <div class="dash-wl-canvas">
+            <svg class="dash-line-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"
+                 aria-label="这一档作者数近 ${n} 天走势">
+                ${grid}
+                <path d="${area}" fill="${color}" opacity=".12"></path>
+                <polyline points="${solid}" fill="none" stroke="${color}" stroke-width="2"
+                    vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"></polyline>
+                <polyline points="${tail}" fill="none" stroke="${color}" stroke-width="2"
+                    stroke-dasharray="5 5" opacity=".7"
+                    vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"></polyline>
+            </svg>
+            <i class="dash-wl-cursor"></i>
+            <b class="dash-wl-point"></b>
+            <div class="dash-tip dash-wl-tip hidden"></div>
+        </div>
     </div>
-    <div class="dash-x">${labs}</div>`;
+    <div class="dash-wl-x">${xlabs}</div>`;
 }
 
-// 点右边档位：只换这一张卡片，不动整页 —— 也避免整页重绘把入场动效再播一遍
+// 折线悬停：竖线 + 高亮点 + 「这一天这一档有多少位作者」。
+// 覆盖层用 DOM 定位，不用 SVG <circle> —— SVG 是拉伸的，圆会变成椭圆、竖线粗细也会变。
+function dashBindLine() {
+    const card = document.getElementById('dashWLCard');
+    if (!card) return;
+    const canvas = card.querySelector('.dash-wl-canvas');
+    const tip = card.querySelector('.dash-wl-tip');
+    const cur = card.querySelector('.dash-wl-cursor');
+    const dot = card.querySelector('.dash-wl-point');
+    const h = dashState.tierHist;
+    const key = dashState.tierSel || 'boil';
+    const vals = (h && h.series && h.series[key]) || [];
+    const days = (h && h.days) || [];
+    const n = Math.min(vals.length, days.length);
+    if (!canvas || !tip || !cur || !dot || n < 2) return;
+
+    const max = Math.max(1, ...vals);
+    const spanX = DASH_LINE_W - DASH_LINE_PADX * 2;
+    const spanY = DASH_LINE_H - DASH_LINE_PADY * 2;
+    const show = (i) => {
+        const w = canvas.clientWidth;
+        const hh = canvas.clientHeight;
+        if (!w || !hh) return;
+        const px = ((DASH_LINE_PADX + (i * spanX) / (n - 1)) / DASH_LINE_W) * w;
+        const py = ((DASH_LINE_PADY + spanY - ((Number(vals[i]) || 0) / max) * spanY) / DASH_LINE_H) * hh;
+        cur.style.display = 'block';
+        cur.style.left = px.toFixed(1) + 'px';
+        dot.style.display = 'block';
+        dot.style.left = px.toFixed(1) + 'px';
+        dot.style.top = py.toFixed(1) + 'px';
+        // 点贴着顶部时气泡改到点的下方，否则会被顶上边缘切掉
+        const below = py < 30;
+        tip.classList.toggle('below', below);
+        tip.classList.remove('hidden');
+        const half = 62;                       // 气泡半宽，用来夹住左右边界
+        tip.style.left = Math.max(half, Math.min(w - half, px)).toFixed(1) + 'px';
+        tip.style.top = (below ? py + 10 : py - 9).toFixed(1) + 'px';
+        tip.innerHTML = '<b>' + escapeHtml(String(days[i]).slice(5)) + '</b> · '
+            + dashFmt(vals[i]) + ' 位作者';
+    };
+    const hide = () => {
+        cur.style.display = 'none';
+        dot.style.display = 'none';
+        tip.classList.add('hidden');
+    };
+    canvas.addEventListener('mousemove', (e) => {
+        const r = canvas.getBoundingClientRect();
+        if (!r.width) return;
+        // 先换回 SVG 用户坐标再取最近的点，否则 PADX 那 6px 会让首末点偏一格
+        const ux = ((e.clientX - r.left) / r.width) * DASH_LINE_W;
+        const i = Math.round(((ux - DASH_LINE_PADX) / spanX) * (n - 1));
+        show(Math.max(0, Math.min(n - 1, i)));
+    });
+    canvas.addEventListener('mouseleave', hide);
+}
+
+// 档位悬停提示：左半边「多久之内发过作品」，右半边「多久查一次」。
+// 不用原生 title —— 有一秒延迟、只支持一行，也排不出左右两栏。
+function dashBindTierTip() {
+    const card = document.getElementById('dashWLCard');
+    if (!card) return;
+    const tip = card.querySelector('.dash-tier-tip');
+    if (!tip) return;
+    const cfg = (dashState.watch && dashState.watch.tier_cfg) || {};
+    const hide = () => tip.classList.remove('on');
+    card.querySelectorAll('.dash-wl-tier').forEach((row) => {
+        const k = row.getAttribute('data-tier');
+        if (!k || k === 'fixed') return;      // 定：手动定档，没有统一的规则可讲
+        const when = dashTierWhen(k, cfg);
+        const freq = dashTierFreq(k, cfg);
+        if (!when) return;
+        row.addEventListener('mouseenter', () => {
+            tip.innerHTML = `<span>${escapeHtml(when)}</span><b>${escapeHtml(freq)}</b>`;
+            tip.classList.add('on');           // 先显示才量得到宽度
+            const cr = card.getBoundingClientRect();
+            const rr = row.getBoundingClientRect();
+            const left = (rr.left - cr.left) - tip.offsetWidth - 6;
+            tip.style.left = Math.max(4, Math.round(left)) + 'px';
+            tip.style.top = Math.round(rr.top - cr.top + rr.height / 2) + 'px';
+        });
+        row.addEventListener('mouseleave', hide);
+    });
+    card.addEventListener('mouseleave', hide);
+}
+
+// 折线的入场动效：从左往右「擦」出来。
+// 为什么用 clip-path 而不是 stroke-dashoffset：SVG 是 preserveAspectRatio="none" 拉伸的，
+// dash 长度在 x / y 两个方向缩放比例不同（宽度能到 700px、高度只有 126px），拿用户坐标
+// 算出的 dasharray 画出来会前粗后细、虚线间距还变形。clip 作用在 DOM 容器上，跟拉伸无关。
+// 只在两种时机播：① 打开仪表盘后的首次渲染（和卡片上浮一起）② 切换档位（换了内容给个反馈）；
+// 切区间重绘不播，和柱子 / 数字的 intro 口径一致。
+function dashPlayLine() {
+    const box = document.querySelector('#dashWLCard .dash-wl-chart');
+    if (!box) return;
+    box.classList.remove('dash-draw');
+    void box.offsetWidth;          // 强制回流：同一个元素上「去掉再加」才会重新触发动画
+    box.classList.add('dash-draw');
+    clearTimeout(dashLineTimer);
+    // 动画结束必须摘掉 class —— clip-path 常驻会把悬停气泡裁掉（气泡会溢出画布顶部）
+    dashLineTimer = setTimeout(() => box.classList.remove('dash-draw'), 780);
+}
+
+// 点右边档位：只换这一张卡片，不动整页 —— 也避免整页重绘把入场动效再播一遍。
+// 换完必须重新绑事件：outerHTML 换掉的是整棵 DOM，旧监听器跟着节点一起没了。
 function dashPickTier(k) {
     if (!k || dashState.tierSel === k) return;
     dashState.tierSel = k;
     const box = document.getElementById('dashWLCard');
-    if (box) box.outerHTML = dashWatchLineHtml();
+    if (!box) return;
+    box.outerHTML = dashWatchLineHtml();
+    dashBindLine();
+    dashBindTierTip();
+    dashPlayLine();
 }
 
 // ===== 账号状态占比环形图（2026-11-29 用户要求：仪表盘右边一个圆圈样式的扇形图）=====
@@ -11152,13 +11356,18 @@ function dashStatusRingHtml(intro) {
         </div>`;
     }).join('');
     const unlabeled = Math.max(0, totalAcc - total);
+    // 2026-11-30 用户要求：改成左右排布 —— 左边还是这个圆环，右边竖排各种状态。
+    // 圆环本身一个字没动（还是 stroke-dasharray 切的圆环，不是饼图）；
+    // 只是把「环在上、图例在下」换成 grid 两列，环缩到 120px 以便右边放得下一列。
     return `<div class="dash-card dash-ring-card">
         ${head(`已标注 ${dashFmt(total)} 位 · 占全部 ${totalAcc ? (total / totalAcc * 100).toFixed(1) : 0}%`)}
-        <div class="dash-ring-wrap">
-            <svg class="dash-ring" viewBox="0 0 160 160" role="img" aria-label="账号状态占比">${arcs}</svg>
-            <div class="dash-ring-center"><b>${dashFmt(total)}</b><span>位已标注</span></div>
+        <div class="dash-ring-body">
+            <div class="dash-ring-wrap">
+                <svg class="dash-ring" viewBox="0 0 160 160" role="img" aria-label="账号状态占比">${arcs}</svg>
+                <div class="dash-ring-center"><b>${dashFmt(total)}</b><span>位已标注</span></div>
+            </div>
+            <div class="dash-legend">${legend}</div>
         </div>
-        <div class="dash-legend">${legend}</div>
         ${unlabeled ? `<p class="dash-ring-foot">另有 <b>${dashFmt(unlabeled)}</b> 位还没标状态，不计入占比</p>` : ''}
     </div>`;
 }

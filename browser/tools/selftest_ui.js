@@ -74,6 +74,7 @@ try {
         + ' afPutParams, afSentence, watchFixOptions, watchFixVisible,'
         + ' filesState, renderFilesTabs, dashState, dashViewHtml, dashSeries, dashShiftDay,'
         + ' dashStatusRingHtml, dashWatchLineHtml, dashTierLineSvg, dashPickTier, DASH_TIERS,'
+        + ' dashTierWhen, dashTierFreq, dashDur, dashBindLine, dashBindTierTip, dashPlayLine,'
         + ' wvState, wvCardHtml, wvRowHtml, wvListSig, WV_PAGE, wvAppendRows,'
         + ' cacheRowHtml, saveCacheCap, BATCH_TABS, BATCH_TAB_PANES, batchViewState,'
         + ' renderBatchViewTabs };';
@@ -681,6 +682,11 @@ chk('段数 = 有数据的状态数（4）',
 chk('中心写已标注总数 65', /<b>65<\/b>/.test(ring), '');
 chk('图例 4 行', (ring.match(/dash-lg-row/g) || []).length === 4, '');
 chk('未标注数量单独提示（35 位）', /另有 <b>35<\/b>/.test(ring), '');
+// 2026-11-30 用户要求改成左右排布，并澄清「不是扇形图，还是这种圆环图，只改样式」
+chk('左右排布：环和状态列表都装在 .dash-ring-body 里',
+    /class="dash-ring-body"[\s\S]*class="dash-ring"[\s\S]*class="dash-legend"[\s\S]*<\/div>\s*<p class="dash-ring-foot"/.test(ring), '');
+chk('还是圆环，没有退化成饼图（有 dash-ring-seg，没有 path 扇区）',
+    /dash-ring-seg/.test(ring) && ring.indexOf('dash-pie') < 0, '');
 chk('没有 undefined / NaN', !/undefined|NaN/.test(ring), '');
 // 一段都没有时给的是空态，不是空环
 T.dashState.health = { accounts: 100, statuses: {} };
@@ -723,6 +729,14 @@ T.dashState.watch = {
     ok: true, running: true, count: 1400, enabled: 1390,
     tiers: { boil: 190, hot: 517, warm: 271, cool: 321, chill: 85, frozen: 27, fixed: 18 },
     req_today: 4244,
+    // 真实接口会回这一组（数字取自线上：这位用户把「凉」改成 12 小时、「寒」改成 24 小时），
+    // 用它来证明悬停文案是跟着设置走的，不是前端写死 4 小时 / 12 小时。
+    tier_cfg: {
+        boil_hours: 24, hot_days: 3, warm_days: 7, cool_days: 30, chill_days: 90,
+        boil_n24: 2, boil_n3: 3,
+        interval_boil: 900, interval_hot: 1800, interval_warm: 3600,
+        interval_cool: 43200, interval_chill: 86400, interval_frozen: 259200,
+    },
 };
 const hist = {
     ok: true, span: 14, today: '2026-11-30',
@@ -762,6 +776,45 @@ chk('六个追更档都带 dashPickTier',
     ['boil', 'hot', 'warm', 'cool', 'chill', 'frozen']
         .every((k) => wl.indexOf(`dashPickTier('${k}')`) >= 0), '');
 chk('定档不可点（没有 dashPickTier(fixed)）', wl.indexOf("dashPickTier('fixed')") < 0, '');
+
+// —— 2026-11-30 用户三点要求：悬停看「多久发过 / 多久查一次」、横纵轴都要标、定档写「定」 ——
+chk('档位最后一行写「定」而不是「定档」',
+    /<span class="dash-wl-kind">定<\/span>/.test(wl) && wl.indexOf('定档</span>') < 0, '');
+chk('七档都带 data-tier（悬停时要按档位取说明）',
+    (wl.match(/data-tier="(boil|hot|warm|cool|chill|frozen|fixed)"/g) || []).length === 7,
+    (wl.match(/data-tier="/g) || []).length);
+chk('悬停提示不再是「点一下看变化」',
+    wl.indexOf('点一下看这一档近几天的变化') < 0, '');
+chk('档位说明用后端 tier_cfg：凉 = 30 天内发过 / 每 12 小时查一次（不是默认的 4 小时）',
+    T.dashTierWhen('cool', T.dashState.watch.tier_cfg) === '30 天内发过作品'
+    && T.dashTierFreq('cool', T.dashState.watch.tier_cfg) === '每 12 小时查一次',
+    T.dashTierFreq('cool', T.dashState.watch.tier_cfg));
+chk('档位说明：沸写明密度条件、寒按 3 个月说',
+    /24h 内发过 ≥2 条/.test(T.dashTierWhen('boil', T.dashState.watch.tier_cfg))
+    && T.dashTierWhen('chill', T.dashState.watch.tier_cfg) === '3 个月内发过作品', '');
+chk('间隔换成秒数能正确读成 15 分钟 / 1 小时 / 3 天',
+    T.dashDur(900) === '15 分钟' && T.dashDur(3600) === '1 小时' && T.dashDur(259200) === '3 天',
+    [T.dashDur(900), T.dashDur(3600), T.dashDur(259200)].join(' / '));
+const yaxHtml = (/class="dash-wl-yax"[\s\S]*?<\/div>/.exec(wl) || [''])[0];
+const xaxHtml = (/class="dash-wl-x"[\s\S]*?<\/div>/.exec(wl) || [''])[0];
+chk('纵轴 3 个刻度（max / 中 / 0）+ 3 条网格线',
+    (yaxHtml.match(/<span/g) || []).length === 3
+    && (wl.match(/class="dash-wl-grid"/g) || []).length === 3,
+    (yaxHtml.match(/<span/g) || []).length);
+chk('横轴日期不止 3 个（14 天均分 7 个刻度，末点是今天）',
+    (xaxHtml.match(/<span/g) || []).length === 7,
+    (xaxHtml.match(/<span/g) || []).length);
+chk('横轴末点右对齐（translateX(-100%)），其余居中',
+    /translateX\(-100%\)/.test(xaxHtml)
+    && (xaxHtml.match(/translateX\(-50%\)/g) || []).length === 6, '');
+chk('折线区带悬停用的竖线 / 高亮点 / 气泡',
+    /class="dash-wl-cursor"/.test(wl) && /class="dash-wl-point"/.test(wl)
+    && /dash-wl-tip/.test(wl), '');
+chk('档位悬停浮层挂在卡片里（.dash-tier-tip）', /class="dash-tier-tip"/.test(wl), '');
+// 折线擦出动效：卡片不在时（打桩环境 querySelector 返回 null）必须安静返回，不能炸
+chk('折线动效 dashPlayLine 在卡片不存在时不抛错', (() => {
+    try { T.dashPlayLine(); return true; } catch (e) { return false; }
+})(), '');
 // 降级：没有历史数据时折线区给文案，不崩
 T.dashState.tierHist = null;
 chk('没有历史数据 → 折线区写「没有这一档的历史」', /没有这一档的历史/.test(T.dashWatchLineHtml()), '');

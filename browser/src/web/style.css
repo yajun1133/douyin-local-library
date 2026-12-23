@@ -4308,7 +4308,7 @@ body {
 
 /* 版本角标：截图就能看出跑的是哪一版，省得再猜缓存 */
 body::after {
-    content: 'v20261115c226';
+    content: 'v20261115c233';
     position: fixed;
     right: 6px;
     bottom: 3px;
@@ -7918,7 +7918,9 @@ details > summary:focus-visible {
 /* ===== 仪表盘（2026-11-28）：视觉照用户给的参考图 ——
    白卡片 / 大标题 / 灰副标题 / 一条浅分隔线 / 无纵轴刻度无网格线 / 底部只三个日期。
    柱子用橙红直角，间距 5px；不设圆角是因为参考图是齐边柱。 */
-.dash-body { max-width: 1500px; }
+/* 2026-11-30：原来卡 1500px，宽屏上右边会空出一大条（用户指出「这右边还有空呢」）。
+   现在不设上限，交给 .dash-grid 的 fr 分掉 —— 柱状图和折线都跟着变宽。 */
+.dash-body { max-width: none; }
 .dash-card {
     background: var(--panel);
     border: 1px solid var(--border);
@@ -8075,24 +8077,34 @@ details > summary:focus-visible {
    2026-11-30 第一版的 .dash-left / .dash-row 两级嵌套随之废弃。 */
 .dash-grid {
     display: grid;
-    /* 2026-11-30 定稿：三列。追更卡片把原来的「追更方块 + 折线卡」合成了 1.3fr 一格
-       （约 455px：左折线 ~255 + 右档位列表 148 + 间隙），柱状图 1.6fr 实测 ~560px，
-       **不许压缩它**（用户明确要求）。窄屏 ≤1300 追更卡掉到下面整行，≤900 全单列。 */
-    grid-template-columns: minmax(400px, 1.6fr) minmax(228px, .78fr) minmax(440px, 1.3fr);
+    /* 2026-11-30 第二版：环形卡片内部改成左右排布（环 120 + 竖排状态 ~140），
+       280px 装不下右边那一列，所以环这一列给到 320px；**这 40px 全部从追更卡出**
+       （1.3fr → 1.18fr），柱状图仍是 561px，一点没压缩。 */
+    grid-template-columns: minmax(400px, 1.6fr) 320px minmax(400px, 1.18fr);
     gap: 18px;
     align-items: start;
 }
 .dash-main { min-width: 0; }
 .dash-side { min-width: 0; }
 
-.dash-ring-card { height: 100%; display: flex; flex-direction: column; }
+/* 2026-11-30：卡片内部改成左右排布（左边圆环 / 右边竖排状态），用户原话
+   「左边是一个扇形图，右边是一排各种账号状态」，随后澄清「还是这种圆环图，只是改样式」——
+   所以圆环 SVG 一点没动，只是换了摆法。padding 收窄到 16px，把宽度让给右边那一列。 */
+.dash-ring-card { height: 100%; display: flex; flex-direction: column; padding: 20px 16px 16px; }
+.dash-ring-body {
+    flex: 1 1 auto;
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr);
+    gap: 12px;
+    align-items: center;      /* 状态行比环高时环垂直居中，不会吊在顶上 */
+    margin-top: 10px;
+}
 .dash-ring-wrap {
     position: relative;
     display: flex;
     justify-content: center;
-    margin: 16px 0 12px;
 }
-.dash-ring { width: 168px; height: 168px; overflow: visible; }
+.dash-ring { width: 120px; height: 120px; overflow: visible; }
 /* 2026-11-30 历史：这里曾经是「整圈 hover 时其它段 opacity .35、当前段恢复 1」，
    用户报「鼠标放上去不确定地变灰、所有段乱成一团」—— 根因是鼠标落在段间缝隙或
    中心空白处不命中任何段，整圈一起淡。现在改成「只突出鼠标所在的那一块」，
@@ -8104,22 +8116,24 @@ details > summary:focus-visible {
     pointer-events: none;
 }
 .dash-ring-center b {
-    font-size: 25px; font-weight: 750; color: var(--text);
+    font-size: 20px; font-weight: 750; color: var(--text);
     font-variant-numeric: tabular-nums; letter-spacing: -.02em; line-height: 1.1;
 }
-.dash-ring-center span { margin-top: 2px; font-size: 11px; color: var(--text-muted); }
+.dash-ring-center span { margin-top: 1px; font-size: 10px; color: var(--text-muted); }
 
-.dash-legend { display: flex; flex-direction: column; gap: 7px; margin-top: 2px; }
-.dash-lg-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); }
-.dash-lg-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+/* 右侧一列：状态名 + 人数 + 占比。宽度只有 ~140px，所以字号收到 11.5、
+   占比列 40px，长名字（禁言/封号）走省略号，不换行也不撑破卡片。 */
+.dash-legend { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.dash-lg-row { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text); }
+.dash-lg-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .dash-lg-name {
     flex: 1 1 auto; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .dash-lg-n { font-weight: 600; font-variant-numeric: tabular-nums; }
 .dash-lg-pct {
-    width: 46px; flex: none; text-align: right;
-    color: var(--text-muted); font-variant-numeric: tabular-nums;
+    width: 40px; flex: none; text-align: right;
+    font-size: 10.5px; color: var(--text-muted); font-variant-numeric: tabular-nums;
 }
 .dash-ring-foot {
     margin-top: auto; padding-top: 10px;
@@ -8192,6 +8206,7 @@ details > summary:focus-visible {
     display: flex; flex-direction: column;
     padding: 15px 16px 12px;
     min-width: 0;
+    position: relative;          /* 档位悬停浮层 .dash-tier-tip 靠它定位 */
 }
 .dash-wl-head {
     display: flex; align-items: center; gap: 7px;
@@ -8211,14 +8226,76 @@ details > summary:focus-visible {
 .dash-wl-chart { min-width: 0; }
 .dash-wl-title { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
 .dash-wl-title span { font-weight: 650; }
-.dash-wl-plot { height: 112px; margin-top: 4px; }
+.dash-wl-title em { font-style: normal; color: #b6c0cd; }
+
+/* 折线画布：左边一列纵轴刻度（26px），右边是 SVG。
+   刻度文字用 HTML 而不是 SVG <text> —— SVG 是 preserveAspectRatio="none" 拉伸的，
+   文字会跟着横向变形；HTML 只需要按百分比定位（top 的算法见 dashTierLineSvg）。 */
+.dash-wl-plot {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr);
+    height: 126px;
+    margin-top: 5px;
+}
+.dash-wl-yax { position: relative; }
+.dash-wl-yax span {
+    position: absolute; right: 4px;
+    transform: translateY(-50%);
+    font-size: 9.5px; line-height: 1;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.dash-wl-canvas { position: relative; min-width: 0; }
+/* 网格线：3 条水平虚线，对应纵轴 max / 中 / 0 */
+.dash-wl-grid { stroke: #eef2f7; stroke-width: 1; vector-effect: non-scaling-stroke; }
+/* 悬停时的竖线 / 高亮点 / 气泡 */
+.dash-wl-cursor {
+    position: absolute; top: 0; bottom: 0; width: 1px;
+    background: #cbd5e1; display: none; pointer-events: none;
+}
+.dash-wl-point {
+    position: absolute; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
+    border-radius: 50%; background: #fff; border: 2px solid #1f2937;
+    display: none; pointer-events: none;
+}
+.dash-tip.dash-wl-tip { font-size: 11px; padding: 4px 8px; line-height: 1.45; }
+.dash-wl-tip.below { transform: translate(-50%, 0); }
+
+/* 横轴日期：绝对定位，跟着 SVG 的 x 百分比走（首尾各自改变对齐基准，见 dashTierLineSvg） */
+.dash-wl-x { position: relative; height: 14px; margin: 5px 0 0 26px; }
+.dash-wl-x span {
+    position: absolute; top: 0;
+    font-size: 10px; color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* 档位悬停浮层：左「多久之内发过作品」+ 右「多久查一次」，两栏用竖线隔开 */
+.dash-tier-tip {
+    position: absolute; left: 0; top: 0;
+    display: none;
+    transform: translateY(-50%);
+    padding: 5px 9px;
+    background: #1f2937; color: #fff;
+    border-radius: 7px;
+    font-size: 10.5px; line-height: 1.35;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 8;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
+}
+.dash-tier-tip.on { display: flex; align-items: center; gap: 8px; }
+.dash-tier-tip span { opacity: .92; }
+.dash-tier-tip b {
+    font-weight: 650; padding-left: 8px;
+    border-left: 1px solid rgba(255, 255, 255, .28);
+}
 .dash-wl-empty {
-    height: 112px; display: flex; align-items: center; justify-content: center;
+    height: 126px; display: flex; align-items: center; justify-content: center;
     font-size: 12px; color: var(--text-muted);
 }
-.dash-wl-note { margin-top: 5px; font-size: 10.5px; color: var(--text-muted); line-height: 1.4; }
-.dash-wl-chart .dash-x { margin-top: 4px; }
-.dash-wl-chart .dash-x span { font-size: 10.5px; }
+.dash-wl-note { margin-top: 6px; font-size: 10.5px; color: var(--text-muted); line-height: 1.4; }
 
 .dash-wl-tiers { display: flex; flex-direction: column; gap: 2px; }
 .dash-wl-tier {
@@ -8247,3 +8324,35 @@ details > summary:focus-visible {
 /* 折线 SVG：preserveAspectRatio="none" 会把坐标等比拉满，线宽靠 polyline 上的
    vector-effect="non-scaling-stroke" 保 2px（别在这里设 stroke-width） */
 .dash-line-svg { display: block; width: 100%; height: 100%; overflow: visible; }
+
+/* ===== 2026-11-30 追更折线的入场动效（从左往右擦出来）=====
+   用 clip-path 而不是 stroke-dashoffset：.dash-line-svg 是 preserveAspectRatio="none"
+   拉伸铺满的（宽度能到 900px、高度只有 126px），用户坐标里的 dash 长度在两个方向缩放
+   比例不同，画出来会前粗后细、虚线间距也变形。clip 作用在 DOM 容器上，与拉伸无关。
+   class 由 dashPlayLine() 加上、780ms 后摘掉 —— **必须摘**，否则常驻的 clip-path 会把
+   悬停气泡裁掉（气泡是 absolute + translateY(-100%)，会溢出画布顶部）。 */
+.dash-wl-chart.dash-draw .dash-wl-canvas {
+    /* 缓动不能用「前段极快」那种（.25,.8,.35,1 在一半时间已经走完 90%，看着像瞬间出现）。
+       (.4,0,.2,1) 前半段线性推进，才能看出「线在长」。 */
+    animation: dashWipe .62s cubic-bezier(.4, 0, .2, 1) both;
+}
+@keyframes dashWipe {
+    from { clip-path: inset(0 100% 0 0); }
+    to { clip-path: inset(0 0 0 0); }
+}
+/* 轴上的字比线晚 0.32s 淡入，像「线画到哪儿、字才亮」。
+   只在 .dash-draw 作用域里给 opacity，不能全局写 opacity:0 —— 那样不播动效时就全透明了。 */
+.dash-wl-chart.dash-draw .dash-wl-yax span,
+.dash-wl-chart.dash-draw .dash-wl-x span {
+    animation: dashFadeIn .34s ease-out both;
+    animation-delay: .32s;
+}
+@keyframes dashFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .dash-wl-chart.dash-draw .dash-wl-canvas,
+    .dash-wl-chart.dash-draw .dash-wl-yax span,
+    .dash-wl-chart.dash-draw .dash-wl-x span { animation: none; }
+}

@@ -283,13 +283,17 @@ curl --noproxy 127.0.0.1 -X POST -d "{}" "http://127.0.0.1:8723/api/recycle/list
 ::     返回 {ok, days:[{d,w,f,b}], total:{works,files,bytes}, first, last}
 curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/files/publish_stats"
 
-:: 8c) 仪表盘 → 追更体检条（2026-11-30 加）：只要聚合数字，**不带** 1391 行作者明细。
+:: 8c) 仪表盘 → 追更卡片（2026-11-30 加）：只要聚合数字，**不带** 1391 行作者明细。
 ::     和 /api/watch/status 的区别：status 回全量 rows（实测约 947 KB / 320 ms），
 ::     summary 只读 watch.json + state.json（约 170 ms）。档位判定同样是 WC.tier_of()，
 ::     不另写一套规则。返回：
 ::       {ok, running, count, enabled, tiers, req_today, req_budget, est_daily,
-::        cool_left, cool_level, consec_fail, account_count, no_api, next_check}
+::        cool_left, cool_level, consec_fail, account_count, no_api, next_check, tier_cfg}
 ::     next_check 是**最早一个到点时间**，已过也表示「欠着没查」，前端显示成「有到点的待查」。
+::     tier_cfg（2026-11-30 加）= 六档边界 + 检查间隔（boil_hours / hot_days / … /
+::     interval_boil … interval_frozen），用 **DEFAULT_CFG 合并后的**值。悬停档位时
+::     前端拿它拼「多久之内发过作品 · 多久查一次」——间隔是可改设置项（这台机器上
+::     凉改成 12 小时、寒改成 24 小时），前端不许写死一份。
 curl --noproxy 127.0.0.1 "http://127.0.0.1:8723/api/watch/summary"
 
 :: 8d) 数据体检（2026-11-30 扩字段）：多回 total_authors / no_sec / no_cover /

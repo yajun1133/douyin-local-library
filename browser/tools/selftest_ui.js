@@ -73,7 +73,7 @@ try {
         + ' watchBarHtml, WATCH_FREQS, ndMergeItem, afOptions, afVisible, afRowText,'
         + ' watchBlockReason, authorStatusText,'
         + ' afPutParams, afSentence, watchFixOptions, watchFixVisible,'
-        + ' filesState, renderFilesTabs, dashState, dashViewHtml, dashSeries, dashShiftDay,'
+        + ' filesState, renderFilesTabs, dashState, dashViewHtml, dashSkeletonHtml, dashSeries, dashShiftDay,'
         + ' dashStatusRingHtml, dashWatchLineHtml, dashTierLineSvg, dashPickTier, DASH_TIERS,'
         + ' dashTierWhen, dashTierFreq, dashDur, dashBindLine, dashBindTierTip, dashPlayLine,'
         + ' wvState, wvCardHtml, wvRowHtml, wvListSig, WV_PAGE, wvAppendRows,'
@@ -751,6 +751,21 @@ const pn2 = T.dashViewHtml();
 chk('非 intro：指标直接写终值（不再从 0 滚）',
     (pn2.match(/class="dash-mv" data-v="\d+" data-fmt="num">0</g) || []).length === 0,
     (pn2.match(/class="dash-mv"[^>]*>([^<]*)</g) || []).join(' | '));
+
+// 2026-12-01：进仪表盘先用骨架顶住（用户报「动效加载两遍」——旧成品会先整块出现，
+// 数据回来再归零重播）。骨架绝不能读 dashState 里的旧数据，否则等于没换。
+const sk = T.dashSkeletonHtml();
+chk('骨架：不带上一轮的柱子（没有 dashSvg）', !/id="dashSvg"/.test(sk), '');
+chk('骨架：三块都写「读取中…」', (sk.match(/读取中…/g) || []).length >= 2, '');
+chk('骨架：不带上一轮的数字（没有 dash-mv/data-v）', !/dash-mv|data-v=/.test(sk), '');
+const skErr = T.dashSkeletonHtml('读取失败：<b>超时</b>');
+chk('骨架：错误文案走 escapeHtml', /读取失败/.test(skErr) && /&lt;b&gt;/.test(skErr), skErr.slice(0, 160));
+// 无数据时 dashViewHtml 必须走骨架（临时清空，随后原样还回去，别影响后面的用例）
+const savedDashData = T.dashState.data;
+T.dashState.data = null;
+chk('无数据时 dashViewHtml 直接给骨架',
+    /读取中…|读取失败/.test(T.dashViewHtml()) && !/id="dashSvg"/.test(T.dashViewHtml()), '');
+T.dashState.data = savedDashData;
 
 console.log('\n[18] 仪表盘追更卡片：左折线 + 右档位（2026-11-30）');
 // 新数据结构：days 是日期数组，series 是六档各自的每日人数（后端按发布时间推算）

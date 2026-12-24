@@ -10772,6 +10772,10 @@ let dashState = {
 // dash-in 提前摘掉（摘掉 = 动画被腰斩，卡片直接闪到终态）。
 let dashInTimer = 0;
 let dashLineTimer = 0;
+// 2026-12-01：进仪表盘的请求序号。连点两下「仪表盘」时会有两个 refreshDashboard 同时在飞，
+// 两个响应各自 renderDashboard 一次 —— 柱子以完整高度重建、卡片 lift 再播一遍，
+// 用户看到的就是「动效加载了两遍，很卡」。只让最后一次的响应落地。
+let dashReqSeq = 0;
 
 function dashPad2(n) { return (n < 10 ? '0' : '') + n; }
 
@@ -10812,10 +10816,13 @@ function dashSeries() {
 
 function dashFmt(n) { return Math.round(Number(n) || 0).toLocaleString('zh-CN'); }
 
-async function refreshDashboard() {
+async function refreshDashboard(seq) {
     const body = document.getElementById('dashBody');
     if (!body) return;
-    if (!dashState.data) body.innerHTML = dashViewHtml();
+    // 2026-12-01：进入仪表盘时 openDashboardView 已经铺好骨架，这里是兜底
+    // （比如从别处直接调 refreshDashboard）。绝不再画上一轮的成品 —— 那会让用户
+    // 先看到完整图表，等数据回来又归零重播一次，就是「动效加载两遍」。
+    if (!body.childElementCount) body.innerHTML = dashSkeletonHtml();
     // 2026-11-29：右边那块「账号状态占比」的数据在 /api/data_health（用户标注的 statuses），
     // 和发布分布不是一个接口，并行拉，别让两块互相等。
     // 2026-11-30：右侧追更方块走 /api/watch/summary（轻量聚合，不是 /status 那 947KB 明细）；
@@ -10827,6 +10834,9 @@ async function refreshDashboard() {
         fetch('/api/watch/summary').then((r) => r.json()).catch(() => null),
         fetch('/api/watch/tier_history?days=14').then((r) => r.json()).catch(() => null),
     ]);
+    // 过期响应直接丢掉：期间用户又点了一次仪表盘（或在初始化时被调了第二次），
+    // 只认最后一次请求，否则两次渲染叠着播 = 动效两遍。
+    if (seq !== undefined && seq !== dashReqSeq) return;
     if (pub && pub.ok) {
         dashState.data = pub;
         dashState.err = '';
@@ -10847,6 +10857,12 @@ function renderDashboard() {
     // 之后切区间重绘不播（见 dashPlayIntro 注释）。
     const intro = !dashState.played && !!dashState.data;
     dashState.played = true;
+    // 2026-12-01：重建前先摘掉临时动画 class。dash-in 要挂 900ms，这期间若又重建一次，
+    // 新插入的 .dash-card 会立刻匹配 #dashBody.dash-in .dash-card 再播一遍 lift ——
+    // 那是「两遍动效」里最明显的一层叠影。minHeight 是骨架用来锁高度的，成品出来就撤掉。
+    body.classList.remove('dash-in');
+    clearTimeout(dashInTimer);
+    body.style.minHeight = '';
     body.innerHTML = dashViewHtml(intro);
     const sub = document.getElementById('dashSub');
     if (sub) {
@@ -10929,16 +10945,29 @@ async function openDashboardView() {
     state.returnView = 'dashboard';
     // 每次进仪表盘重播入场动效（切区间不重播，见 dashState.played 注释）
     dashState.played = false;
+    // 请求序号：本次进入只认自己那一次响应（连点两下不会两个响应都渲染）
+    const seq = ++dashReqSeq;
     hideAllViews();
     const view = document.getElementById('dashView');
     if (view) view.classList.remove('hidden');
+    // 2026-12-01：视图一露出来就用骨架替换上一轮的成品。高度锁在旧内容的高度上
+    // （此时 dashView 已可见，量得到真实高度），接口回来后 renderDashboard 会把
+    // minHeight 撤掉 —— 否则骨架比成品矮，用户会先看到页面塌一下再撑开。
+    const body = document.getElementById('dashBody');
+    if (body) {
+        const h0 = body.offsetHeight;
+        body.classList.remove('dash-in');
+        clearTimeout(dashInTimer);
+        if (h0 > 0) body.style.minHeight = Math.round(h0) + 'px';
+        body.innerHTML = dashSkeletonHtml();
+    }
     animateViewEnter('dashView', 'neutral');
     clearSideActive();
     document.querySelectorAll('#featureList .side-item').forEach((i) => i.classList.toggle('active', i.dataset.action === 'dashboard'));
     const eb = document.getElementById('exportBtn');
     if (eb) eb.classList.add('hidden');
     restoreViewScroll('dashboard');
-    await refreshDashboard();
+    await refreshDashboard(seq);
 }
 
 function setDashRange(k) {
@@ -10946,18 +10975,30 @@ function setDashRange(k) {
     renderDashboard();
 }
 
+// 仪表盘骨架：进入视图 → 接口返回之间的占位。
+// 2026-12-01：以前这里直接留着上一轮的成品 DOM（hideAllViews 只加 hidden、不清内容），
+// 用户点进来先看到完整图表淡入，等四个接口回来又整块归零重播一次 —— 他报的
+// 「动效会加载两遍，看起来很卡」就是这个。骨架不读 dashState 里的旧数据，
+// 四块一律只写「读取中…」，所以从点击那一刻起画面只有一条时间线。
+function dashSkeletonHtml(errMsg) {
+    const sub = errMsg || '读取中…';
+    const head = (title, s) => `<div class="dash-head"><div class="dash-head-text">
+        <h3 class="dash-title">${title}</h3><p class="dash-sub">${s}</p></div></div>`;
+    return `<div class="dash-grid">
+        <div class="dash-main"><div class="dash-card">${head('作品发布分布', escapeHtml(sub))}</div></div>
+        <aside class="dash-side"><div class="dash-card dash-ring-card">${head('账号状态占比', '读取中…')}</div></aside>
+        <aside class="dash-card dash-wl" id="dashWLCard">
+            <div class="dash-wl-head"><span class="dash-bar-dot"></span><b>追更状态读取中…</b></div>
+        </aside>
+    </div>`;
+}
+
 // 参考图里只有三个日期（起点 / 中点 / 终点），居中铺在底部
 // intro=true 时给柱子 / 数字写「动画起点」形态，由 dashPlayIntro() 驱动升起与滚动。
 function dashViewHtml(intro) {
     const st = dashState;
     if (!st.data) {
-        return `<div class="dash-grid"><div class="dash-main"><div class="dash-card">
-            <div class="dash-head"><div class="dash-head-text">
-                <h3 class="dash-title">作品发布分布</h3>
-                <p class="dash-sub">${st.err ? '读取失败：' + escapeHtml(st.err) + '（点右上角刷新重试）' : '读取中…'}</p>
-            </div></div></div></div>
-            <aside class="dash-side">${dashStatusRingHtml()}</aside>
-            ${dashWatchLineHtml()}</div>`;
+        return dashSkeletonHtml(st.err ? '读取失败：' + st.err + '（点右上角刷新重试）' : '');
     }
     const p = st.data;
     const rows = dashSeries();

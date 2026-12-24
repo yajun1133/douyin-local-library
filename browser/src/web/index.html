@@ -3,12 +3,30 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#f7f8fa">
+    <meta name="theme-color" content="#f7f8fa" id="themeColorMeta">
     <title>抖音下载浏览器</title>
     <!-- 标签页图标：纯黑抖音音符。SVG 优先（矢量最清晰），ICO 给不认 SVG 的老浏览器兜底 -->
-    <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261115c236">
-    <link rel="icon" type="image/x-icon" href="favicon.ico?v=20261115c236">
-    <link rel="stylesheet" href="style.css?v=20261115c236">
+    <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261115c246">
+    <link rel="icon" type="image/x-icon" href="favicon.ico?v=20261115c246">
+    <link rel="stylesheet" href="style.css?v=20261115c246">
+    <!-- 主题必须在首屏绘制前定下来：放到 app.js 里要等脚本加载完，会先白一下再变黑（FOUC）。
+         这里只做「读偏好 + 打标记」这一件事，按钮交互在 app.js 的 initThemeToggle()。
+         首次进来固定用白天主题（这个库一直是浅色，突然变黑容易以为坏了），之后记住选择。 -->
+    <script>
+        (function () {
+            try {
+                if (localStorage.getItem('theme') === 'dark') {
+                    document.documentElement.setAttribute('data-theme', 'dark');
+                }
+                // 背景主题（纸张 / 护眼绿 / 淡蓝灰）也要在首屏前贴上，否则会先闪一下白底。
+                // 「默认白」不写属性，等于什么都不加。
+                var bg = localStorage.getItem('bgTheme');
+                if (bg === 'paper' || bg === 'green' || bg === 'blue') {
+                    document.documentElement.setAttribute('data-bg', bg);
+                }
+            } catch (e) { /* 隐私模式下 localStorage 会抛错，保持白天 + 默认白即可 */ }
+        })();
+    </script>
 </head>
 <body>
     <!-- 顶栏 -->
@@ -48,6 +66,42 @@
             <button id="annotateBtn" class="ghost-btn"
                     title="标注台：在页面上框一下、画个箭头，写清哪儿想改，存下来我照着改"
                     onclick="window.open('/annotate.html','_blank')">✏️ 标注</button>
+            <!-- 背景主题（2026-12-01 第二批）：黑夜固定纯黑，白天可选 默认白 / 纸张米黄 / 护眼绿 / 淡蓝灰。
+                 按钮本身就是「当前底色的小样」（填充 var(--bg)）；色卡面板挂在 body 上
+                 （见文件末尾的 #bgPanel），因为顶栏带 backdrop-filter 的毛玻璃层会把浮层糊掉。 -->
+            <div class="bg-picker" id="bgPicker">
+                <button type="button" class="bg-picker-btn" id="bgPickerBtn"
+                        aria-haspopup="true" aria-expanded="false" aria-controls="bgPanel"
+                        title="背景主题：默认白 / 纸张米黄 / 护眼绿 / 淡蓝灰">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 3.2a8.8 8.8 0 1 0 0 17.6c1.1 0 1.7-.8 1.7-1.7 0-.9-.7-1.5-.7-2.4 0-.9.7-1.6 1.7-1.6h1.3a4.8 4.8 0 0 0 4.8-4.8c0-4-4-7.1-8.8-7.1Z"/>
+                        <circle cx="7.5" cy="11.4" r="1" fill="currentColor" stroke="none"/>
+                        <circle cx="10.4" cy="7.7" r="1" fill="currentColor" stroke="none"/>
+                        <circle cx="14.6" cy="8.2" r="1" fill="currentColor" stroke="none"/>
+                    </svg>
+                </button>
+            </div>
+            <!-- 白天 / 黑夜主题开关（2026-12-01）：造型照用户给的 21st.dev 参考——胶囊轨道 + 圆钮 +
+                 对侧一枚小图标（白天露月亮＝点它去黑夜，黑夜露太阳＝点它回白天）。整条都是点击区。 -->
+            <button type="button" class="theme-toggle" id="themeToggle" role="switch"
+                    aria-checked="false" aria-label="切换白天 / 黑夜主题"
+                    title="切换白天 / 黑夜主题">
+                <span class="tt-thumb" aria-hidden="true"></span>
+                <span class="tt-ico tt-moon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 12.9A9 9 0 1 1 11.1 3a7 7 0 0 0 9.9 9.9Z"/>
+                    </svg>
+                </span>
+                <span class="tt-ico tt-sun" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="4.1"/>
+                        <path d="M12 2.6v2.2M12 19.2v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.6 12h2.2M19.2 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/>
+                    </svg>
+                </span>
+            </button>
         </div>
     </header>
 
@@ -1153,6 +1207,33 @@
     <!-- 致命错误提示（脚本报错时显示，平时隐藏） -->
     <div class="fatal-bar hidden" id="fatalBar"></div>
 
-    <script src="app.js?v=20261115c236"></script>
+    <!-- 背景主题色卡（挂在 body 上、position: fixed）：放进顶栏里会被那层
+         backdrop-filter 毛玻璃糊成半透明（2026-12-01 实测），所以坐标由 JS 按按钮位置算。 -->
+    <div class="bg-panel" id="bgPanel" hidden>
+        <div class="bg-panel-t">背景主题</div>
+        <div class="bg-panel-hint" id="bgPanelHint">选一个看着舒服的底色</div>
+        <button type="button" class="bg-opt" data-bg="white">
+            <span class="bg-swatch" data-k="white"></span><span class="bg-name">默认白</span>
+            <svg class="bg-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg>
+        </button>
+        <button type="button" class="bg-opt" data-bg="paper">
+            <span class="bg-swatch" data-k="paper"></span><span class="bg-name">纸张米黄</span>
+            <svg class="bg-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg>
+        </button>
+        <button type="button" class="bg-opt" data-bg="green">
+            <span class="bg-swatch" data-k="green"></span><span class="bg-name">护眼绿</span>
+            <svg class="bg-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg>
+        </button>
+        <button type="button" class="bg-opt" data-bg="blue">
+            <span class="bg-swatch" data-k="blue"></span><span class="bg-name">淡蓝灰</span>
+            <svg class="bg-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 6.5"/></svg>
+        </button>
+    </div>
+
+    <script src="app.js?v=20261115c246"></script>
 </body>
 </html>

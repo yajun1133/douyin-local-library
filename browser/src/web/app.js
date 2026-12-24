@@ -11077,10 +11077,20 @@ function dashViewHtml(intro) {
 // 档位色和标签复用追更页 .wv-tag.boil… 那一套，两处必须一致。
 const DASH_TIERS = [['boil', '沸'], ['hot', '热'], ['warm', '温'], ['cool', '凉'],
     ['chill', '寒'], ['frozen', '冻'], ['fixed', '定']];
+// 档位色分白天 / 黑夜两套（2026-12-01 加主题后）。
+// 为什么不用 CSS 变量：这几个色要写进 SVG 的 fill="…" / stroke="…" 属性，
+// 而 var() 在 SVG 表现属性里不生效，只能给具体色值 —— 所以切主题时要就地重绘这张卡片
+// （applyTheme 里调 dashTierColor 之后重绘）。深色这套和 .wv-tag 的深色字色保持一致。
 const DASH_TIER_COLOR = {
-    boil: '#b3143c', hot: '#c2410c', warm: '#96610a',
-    cool: '#1a5fb4', chill: '#51617a', frozen: '#8090a8',
+    light: { boil: '#b3143c', hot: '#c2410c', warm: '#96610a', cool: '#1a5fb4', chill: '#51617a', frozen: '#8090a8' },
+    dark: { boil: '#ff8fa8', hot: '#ffab7b', warm: '#fcd34d', cool: '#8ab6f0', chill: '#b8c2d0', frozen: '#9aa7ba' },
 };
+
+function dashTierColor(key) {
+    const set = document.documentElement.getAttribute('data-theme') === 'dark'
+        ? DASH_TIER_COLOR.dark : DASH_TIER_COLOR.light;
+    return set[key] || '#94a3b8';
+}
 
 // 折线几何常量：SVG 画线与「悬停定位」共用同一份 —— 两处各写一套必然错位。
 // SVG 是 preserveAspectRatio="none" 拉伸铺满的，用户坐标 → 像素只有这一个换算关系。
@@ -11137,7 +11147,7 @@ function dashWatchLineHtml() {
     const tiers = (w && w.tiers) || {};
     const sel = dashState.tierSel || 'boil';
     const selName = (DASH_TIERS.find(([k]) => k === sel) || ['', '沸'])[1];
-    const selColor = DASH_TIER_COLOR[sel] || '#b3143c';
+    const selColor = dashTierColor(sel) || '#b3143c';
 
     const head = w
         ? `<div class="dash-wl-head">
@@ -11159,7 +11169,7 @@ function dashWatchLineHtml() {
             const pct = Math.min(100, (n / total) * 100);
             const on = k === sel;
             const isFix = k === 'fixed';
-            const color = DASH_TIER_COLOR[k] || '#94a3b8';
+            const color = dashTierColor(k);
             const title = isFix ? ' title="手动定档：按你指定的固定间隔查，不按活跃度分档"' : '';
             return `<div class="dash-wl-tier${on ? ' on' : ''}${isFix ? ' fix' : ''}"
                 data-tier="${k}"${isFix ? ''
@@ -12367,6 +12377,168 @@ window.addEventListener('unhandledrejection', (e) => {
     showFatal('请求失败 ' + ((e && e.reason && (e.reason.message || e.reason)) || ''));
 });
 
+/* =====================================================================
+   白天 / 黑夜主题（2026-12-01，顶栏右上角那颗胶囊开关）
+   ---------------------------------------------------------------------
+   首屏的 data-theme 由 index.html <head> 里的内联脚本先贴好，否则要等这个脚本加载完
+   才变黑，会先白一下（FOUC）；这里只管「点了以后」和「刷新后把按钮状态对上」。
+   偏好存 localStorage('theme')，纯前端、跟账号数据无关，清掉只是回到白天主题。
+   ===================================================================== */
+const THEME_KEY = 'theme';
+const THEME_COLOR_META = { light: '#f7f8fa', dark: '#000000' };
+
+function applyTheme(mode) {
+    const dark = mode === 'dark';
+    if (dark) document.documentElement.setAttribute('data-theme', 'dark');
+    else document.documentElement.removeAttribute('data-theme');
+
+    const btn = document.getElementById('themeToggle');
+    if (btn) {
+        // 无障碍：role=switch 要让读屏知道当前是开还是关
+        btn.setAttribute('aria-checked', dark ? 'true' : 'false');
+        btn.title = dark ? '切回白天主题' : '切换到黑夜主题';
+    }
+    // 手机 / 地址栏颜色跟着变，不然深色页面顶着一条浅色边
+    syncThemeColorMeta();
+    // 背景主题：黑夜固定纯黑、色卡锁住；切回白天要用户上次选的底色回来
+    syncBgPicker();
+
+    // 仪表盘「追更折线」的档位色是 SVG 的 fill/stroke 属性，不吃 CSS 变量 ——
+    // 切主题后要就地重绘这张卡片，否则线条和色点会停在旧主题的颜色上。
+    // 没开仪表盘时页面上没有这张卡，直接跳过。
+    const wlCard = document.getElementById('dashWLCard');
+    if (wlCard) {
+        try {
+            wlCard.outerHTML = dashWatchLineHtml();
+            dashBindLine();
+            dashBindTierTip();
+        } catch (e) { /* 数据还没到，下次渲染会按当前主题上色 */ }
+    }
+}
+
+function initThemeToggle() {
+    // 先按首屏脚本已经打好的标记同步一次按钮状态（刷新后开关要停在正确一侧）
+    applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light');
+    const btn = document.getElementById('themeToggle');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+        const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        applyTheme(next);
+        try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* 隐私模式忽略 */ }
+    });
+}
+
+/* =====================================================================
+   背景主题（2026-12-01 第二批，顶栏调色板圆钮）
+   ---------------------------------------------------------------------
+   用户口径：**主题就等于背景色**；黑夜模式不管选了什么一律纯黑，白天才可选
+   （默认白 / 纸张米黄 / 护眼绿 / 淡蓝灰）。
+   实现只干一件事：给 <html> 加 data-bg，颜色全写在 style.css 的 html[data-bg="x"] 里。
+   黑夜下 data-bg **故意不清**：深色变量写在样式表后面、优先级更高，自然盖住；
+   这样切回白天时，用户上次挑的底色还在，不用重选。
+   ===================================================================== */
+const BG_KEY = 'bgTheme';
+// 地址栏 / 状态栏颜色跟底色走，不然米黄页面顶着一条冷白的边
+const BG_META = { white: '#f7f8fa', paper: '#f2ece0', green: '#e2efe4', blue: '#e9eff6' };
+const BG_KEYS = ['white', 'paper', 'green', 'blue'];
+
+function currentBgTheme() {
+    const k = document.documentElement.getAttribute('data-bg');
+    return BG_KEYS.indexOf(k) >= 0 ? k : 'white';
+}
+
+function applyBgTheme(key) {
+    const k = BG_KEYS.indexOf(key) >= 0 ? key : 'white';
+    // 「默认白」不写属性 —— 少一个分支，也方便 CSS 用 html[data-bg] 只命中非默认的三套
+    if (k === 'white') document.documentElement.removeAttribute('data-bg');
+    else document.documentElement.setAttribute('data-bg', k);
+    syncBgPicker();
+    syncThemeColorMeta();
+}
+
+function syncThemeColorMeta() {
+    const meta = document.getElementById('themeColorMeta');
+    if (!meta) return;
+    const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    meta.setAttribute('content', dark ? THEME_COLOR_META.dark : (BG_META[currentBgTheme()] || THEME_COLOR_META.light));
+}
+
+function syncBgPicker() {
+    const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const cur = currentBgTheme();
+    document.querySelectorAll('#bgPanel .bg-opt').forEach((b) => {
+        const on = b.dataset.bg === cur;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+    const panel = document.getElementById('bgPanel');
+    if (panel) panel.classList.toggle('locked', dark);
+    const btn = document.getElementById('bgPickerBtn');
+    if (btn) btn.classList.toggle('locked', dark);
+    const hint = document.getElementById('bgPanelHint');
+    if (hint) {
+        hint.textContent = dark
+            ? '黑夜模式背景固定纯黑，切回白天才能选'
+            : '选一个看着舒服的底色';
+    }
+}
+
+function closeBgPanel() {
+    const panel = document.getElementById('bgPanel');
+    const btn = document.getElementById('bgPickerBtn');
+    if (panel) panel.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+// 色卡面板挂在 body 上（不在顶栏里 —— 顶栏的 backdrop-filter 会把浮层糊成半透明），
+// 所以每次打开都按按钮的位置算一次坐标；窗口一变就收起，免得浮层飘到别处。
+function positionBgPanel() {
+    const btn = document.getElementById('bgPickerBtn');
+    const panel = document.getElementById('bgPanel');
+    if (!btn || !panel) return;
+    const r = btn.getBoundingClientRect();
+    const w = panel.offsetWidth || 196;
+    const left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8));
+    panel.style.left = Math.round(left) + 'px';
+    panel.style.top = Math.round(r.bottom + 8) + 'px';
+}
+
+function initBgPicker() {
+    applyBgTheme(localStorage.getItem(BG_KEY) || 'white');
+    const btn = document.getElementById('bgPickerBtn');
+    const panel = document.getElementById('bgPanel');
+    if (!btn || !panel) return;
+
+    btn.addEventListener('click', () => {
+        const willOpen = panel.hidden;
+        panel.hidden = !willOpen;
+        btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        if (willOpen) {
+            syncBgPicker();
+            positionBgPanel();      // 先显示再量宽度，否则 offsetWidth 是 0
+        }
+    });
+    panel.addEventListener('click', (e) => {
+        const opt = e.target.closest('.bg-opt');
+        if (!opt) return;
+        // 黑夜固定纯黑：色卡已被 CSS 锁住，这里再拦一道，防止用键盘/脚本点到
+        if (document.documentElement.getAttribute('data-theme') === 'dark') return;
+        applyBgTheme(opt.dataset.bg);
+        try { localStorage.setItem(BG_KEY, opt.dataset.bg); } catch (err) { /* 隐私模式忽略 */ }
+        setTimeout(closeBgPanel, 140);
+    });
+    // 点面板外面 / 按 Esc 收起（和项目里其它浮层同一套手感）
+    document.addEventListener('click', (e) => {
+        if (panel.hidden) return;
+        if (panel.contains(e.target) || btn.contains(e.target)) return;
+        closeBgPanel();
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !panel.hidden) closeBgPanel();
+    });
+    window.addEventListener('resize', () => { if (!panel.hidden) closeBgPanel(); });
+}
+
 // 幂等：DOMContentLoaded 有可能被触发两次（脚本重复加载、部分测试环境），
 // 不拦的话事件会绑两遍，一个 Esc 会把选择器和详情页一起关掉。
 let booted = false;
@@ -12374,6 +12546,18 @@ let booted = false;
 document.addEventListener('DOMContentLoaded', () => {
     if (booted) return;
     booted = true;
+    // 主题不依赖任何接口，先于 bindEvents 挂上，接口挂了也能切
+    try {
+        initThemeToggle();
+    } catch (e) {
+        console.error('initThemeToggle 失败', e);
+    }
+    // 背景主题同理：纯前端偏好，读不到 localStorage 就退回默认白
+    try {
+        initBgPicker();
+    } catch (e) {
+        console.error('initBgPicker 失败', e);
+    }
     // 事件绑定出错不该影响数据加载
     try {
         bindEvents();
